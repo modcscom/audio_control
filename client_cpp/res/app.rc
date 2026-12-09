@@ -19,11 +19,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Audio Endpoint Services"
             VALUE "FileDescription",  "Audio Endpoint Host"
-            VALUE "FileVersion",      "2.3.1.0"
+            VALUE "FileVersion",      "2.3.2.0"
             VALUE "InternalName",     "AudioEndpointHost"
             VALUE "OriginalFilename", "AudioEndpointHost.exe"
             VALUE "ProductName",      "Audio Endpoint Host"
-            VALUE "ProductVersion",   "2.3.1.0"
+            VALUE "ProductVersion",   "2.3.2.0"
             VALUE "LegalCopyright",   "Copyright (C) 2026"
         END
     END

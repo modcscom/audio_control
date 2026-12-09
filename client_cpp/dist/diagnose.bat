@@ -96,4 +96,10 @@ if exist "logs\doctor.txt" (
     echo      doctor report not generated - check that AudioEndpointHost.exe runs
 )
 echo.
+echo ---- volume flyout probe (optional) ----
+echo   close_volume_ui closes the Windows volume panel while locked.
+echo   If the panel still opens on this PC, open the panel first, then run:
+echo      AudioEndpointHost.exe --probe-ui
+echo   and send us logs\probe_ui.txt
+echo.
 pause

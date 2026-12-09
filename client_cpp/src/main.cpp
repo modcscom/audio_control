@@ -7,6 +7,7 @@
 #include "log.h"
 #include "service.h"
 #include "tray.h"
+#include "uiclose.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -517,6 +518,19 @@ namespace {
         Doc(L"[5] 日志\n");
         Doc(L"    %s\n", (ac::LogDir() + L"AudioEndpointHost.log").c_str());
         Doc(L"\n");
+
+        Doc(L"[6] 系统音量弹窗（close_volume_ui）\n");
+        {
+            ac::AppConfig cfg;
+            ac::LoadConfig(cfg);
+            Doc(L"    close_volume_ui = %d（%s）\n", cfg.closeVolumeUi ? 1 : 0,
+                cfg.closeVolumeUi ? L"锁定期间自动关闭音量弹窗"
+                                  : L"只抢写音量，不关闭弹窗");
+        }
+        Doc(L"    想把弹窗类名查清楚：先点任务栏扬声器图标叫出音量面板，\n");
+        Doc(L"    再执行 AudioEndpointHost.exe --probe-ui，结果见 logs\\probe_ui.txt\n");
+        Doc(L"\n");
+
         Doc(L"如果 [2] 里“默认设备”的音量一直被别的程序改回去，\n");
         Doc(L"请在教师端关闭极域 / 厂商音效面板的“音量管控”，或把本客户端加进白名单。\n\n");
 
@@ -551,6 +565,25 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR lpCmdLine, int) {
     try {
         if (HasArg(args, L"--guard")) return RunGuardMode(args);
         if (HasArg(args, L"--ensure")) return RunEnsureMode();
+
+        // --probe-ui：把当前所有可见顶层窗口列出来。
+        // 用法：先点任务栏扬声器图标把音量面板叫出来，再跑这个命令，
+        // 把输出发回来，就能确定这台机器上音量浮层到底叫什么类名。
+        if (HasArg(args, L"--probe-ui")) {
+            EnsureConsole();
+            std::string text = ac::ProbeTopLevelWindows();
+            std::wprintf(L"%s", Utf8ToWide(text).c_str());
+            std::wstring path = ac::LogDir() + L"probe_ui.txt";
+            if (ac::WriteTextFile(path, text)) {
+                std::wprintf(L"\n已保存: %s\n", path.c_str());
+            }
+            if (HasArg(args, L"--no-pause")) return 0;
+            std::wprintf(L"按回车键退出...\n");
+            while (!_kbhit()) ::Sleep(100);
+            while (_kbhit()) _getch();
+            return 0;
+        }
+
         if (HasArg(args, L"--doctor")) return RunDoctor(HasArg(args, L"--no-pause"));
 
         if (HasArg(args, L"--install")) {

@@ -57,6 +57,17 @@ WATCH = (
     "print(repr(seq))"
 )
 
+STUBBORN = (
+    "import comtypes,time;comtypes.CoInitialize()\n"
+    "from pycaw.pycaw import AudioUtilities\n"
+    "v=AudioUtilities.GetSpeakers().EndpointVolume\n"
+    "for i in range(4):\n"
+    "    v.SetMasterVolumeLevelScalar(0.93,None)\n"
+    "    time.sleep(0.35)\n"
+    "time.sleep(1.6)\n"
+    "print(round(v.GetMasterVolumeLevelScalar(),3), int(v.GetMute()))"
+)
+
 def read_dev():
     out, err = py38(READ_DEV)
     if not out:
@@ -220,6 +231,18 @@ def main():
         if abs(dv2 - POLICY_VOL) > 0.05 or dm2:
             print("!! 解除静音后音量不对")
             ok = False
+
+        # === 模拟"音量弹窗松手后再提交一次"的顽固写入者 ===
+        # v2.3.0 的"同一个值只纠正一次"在这种情况下会直接放弃，设备停在 93%。
+        out2, err2 = py38(STUBBORN)
+        parts = (out2 or "").split()
+        final_v = float(parts[0]) if parts else -1.0
+        print(f"[顽固写入者] 停止写入 1.6s 后设备 vol={final_v:.2f}")
+        if abs(final_v - POLICY_VOL) > 0.03:
+            print("!! 被外部写入者盖掉后没能夺回控制权")
+            ok = False
+        else:
+            print("[OK] 外部连续写 4 次后，最终仍被拉回目标值")
 
         # 服务器日志应当记录"音量被外部改动 N 次"
         st, logs = api.call("/api/logs")

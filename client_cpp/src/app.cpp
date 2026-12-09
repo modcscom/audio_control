@@ -19,7 +19,7 @@
 namespace ac {
 
 namespace {
-    const char* kVersion = "2.3.1";
+    const char* kVersion = "2.3.2";
 
     std::string WideToUtf8(const std::wstring& w) {
         if (w.empty()) return "";
@@ -144,6 +144,14 @@ bool App::Start(const AppConfig& cfg, bool interactive, bool guard) {
         lock_.SetTarget(devVol, devMuted, false, false);
     }
     keys_.SetBlocked(blockKeys_.load() && lock_.IsLocked());
+
+    // close_volume_ui：锁定时自动关掉系统音量弹窗，必须在 Start() 之前设好
+    lock_.SetCloseVolumeUi(cfg_.closeVolumeUi);
+    if (cfg_.closeVolumeUi) {
+        LogInfo("已启用 close_volume_ui：锁定期间系统音量弹窗会被自动关闭");
+    } else {
+        LogInfo("close_volume_ui=0：只抢写音量，不关闭系统音量弹窗");
+    }
 
     lock_.Start();
     if (interactive_) {
@@ -281,6 +289,7 @@ void App::SendHeartbeat() {
     d.Set("mute_fallback", tj::Value(s.muteFallback));
     d.Set("keys_blocked", tj::Value(s.keysBlocked));
     d.Set("fights", tj::Value(static_cast<int>(lock_.FightCount())));
+    d.Set("ui_closed", tj::Value(static_cast<int>(lock_.ClosedUiCount())));
     msg.Set("msg_type", tj::Value("heartbeat"));
     msg.Set("data", d);
     net_.Send(msg);

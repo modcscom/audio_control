@@ -1,6 +1,7 @@
 #include "lock.h"
 #include "audio.h"
 #include "log.h"
+#include "uiclose.h"
 
 #include <chrono>
 #include <cmath>
@@ -28,6 +29,11 @@ namespace {
     constexpr int kFreeIntervalMs   = 600;
     // 静音已生效时的巡检间隔
     constexpr int kMutedIdleMs      = 120;
+
+    // close_volume_ui 的扫描间隔。
+    // 100ms 是折中：再快没有意义（学生按下扬声器图标到面板画出来就要这么久），
+    // 再慢会让面板在屏幕上停留得肉眼可见。
+    constexpr int kUiScanMs = 100;
 
     int VolumeToPercent(float v) { return static_cast<int>(v * 100.0f + 0.5f); }
 }
@@ -108,20 +114,36 @@ void VolumeLock::Loop() {
     auto nextMuteCheck = steady_clock::now();
     fallback_ = false;
 
-    // 同一个"外部写进来的值"只纠正一次。
-    // 这样既能保证学生每次拖动都被打回目标值，又不会和下面两类东西形成无限对冲：
-    //   · 步进声卡（目标 55% 只能表示成 50%，写多少次读回来都是 50%）
-    //   · 周期性写同一个值的第三方软件（每 3 秒写一次 50%，我们也只纠正一次）
-    float lastHandled = -1.0f;
+    // 纠正重试策略。
+    // 反面教材：v2.3.0 写成"同一个值只纠正一次"，结果 Windows 音量弹窗在松手后
+    // 又把学生的值提交了一遍，我们只写过一次就被它盖掉，而且此后再也不重试 ——
+    // 表现就是"日志说已拉回 0%，实际还是学生拖的值"。
+    // 现在改成：同一个异常值最多连续纠正 10 次（约 1.5 秒，足够等弹窗松手/关闭），
+    // 之后歇 12 秒再来一轮；既保证最终一定被拉回，又不会和步进声卡形成无限对冲。
+    struct Retry {
+        float value = -1.0f;
+        int   tries = 0;
+        steady_clock::time_point until{};
+        bool  warned = false;
+    } retry;
+    constexpr int kMaxCorrectTries = 10;
+    constexpr int kRetryRestSeconds = 12;
+
     auto shouldCorrect = [&](float actual, float aim) -> bool {
         if (std::fabs(actual - aim) <= kVolumeTolerance) {
-            lastHandled = -1.0f;              // 已经回到目标值，下次重新开始
+            retry = Retry{};                    // 已回到目标值，下一次重新计数
             return false;
         }
-        if (lastHandled >= 0.0f && std::fabs(actual - lastHandled) <= 0.006f) {
-            return false;                     // 这个值已经纠正过了，设备没接受，别死磕
+        const auto tickNow = steady_clock::now();
+        const bool sameValue = retry.value >= 0.0f &&
+                               std::fabs(actual - retry.value) <= 0.006f;
+        if (!sameValue || tickNow > retry.until) {
+            retry = Retry{};
+            retry.value = actual;
+            retry.until = tickNow + seconds(kRetryRestSeconds);
         }
-        lastHandled = actual;
+        if (retry.tries >= kMaxCorrectTries) return false;
+        ++retry.tries;
         return true;
     };
 
@@ -136,17 +158,55 @@ void VolumeLock::Loop() {
         return nowTick >= t ? static_cast<long long>(nowTick - t) : -1;
     };
 
+    // close_volume_ui 的记账
+    auto lastUiScan = steady_clock::now() - seconds(2);
+    int  uiClosedLogs = 0;
+    bool uiArmed = false;      // 上一轮是否处于"拦截音量弹窗"状态（用于解锁时收尾）
+
     while (!stop_.load()) {
         try {
             const bool wantLocked = locked_.load();
             const bool applyNow   = pending_.exchange(false);
             const float target    = volume_.load();
             const bool  wantMute  = muted_.load();
-            if (applyNow) lastHandled = -1.0f;   // 收到新指令：重新开始纠正
+            if (applyNow) retry = Retry{};       // 收到新指令：重新开始纠正
 
             // 默认设备可能被插拔耳机、虚拟声卡或管控软件换掉，每轮都校验一次
             audio.EnsureDefault();
             if (!audio.Ready()) audio.Init();
+
+            // ---- close_volume_ui：锁定期间把系统音量弹窗直接关掉 --------------
+            // 为什么需要它：Windows 的音量面板内部缓存了一份音量值，学生拖动
+            // 松手时会把它提交给驱动。我们能在 20ms 内把设备值拉回来，但面板
+            // 自己显示的还是学生拖的数——关上再打开，看到的仍是那个值，观感上
+            // 就是"锁定失效了"。与其和它抢写，不如让它根本打不开。
+            //
+            // 放在读设备状态之前：先关掉面板，下面这一轮读到的就是面板收起后
+            // 的真实值，必要时当轮就能纠正，不用再多等一个周期。
+            if (closeUi_.load() && wantLocked) {
+                const auto scanNow = steady_clock::now();
+                if (scanNow - lastUiScan >= milliseconds(kUiScanMs)) {
+                    lastUiScan = scanNow;
+                    std::string hit;
+                    const int n = CloseVolumeUi(&hit);
+                    if (n > 0) {
+                        uiClosed_.fetch_add(static_cast<unsigned>(n));
+                        if (uiClosedLogs < 5) {
+                            ++uiClosedLogs;
+                            LogInfo("已关闭系统音量弹窗（%d 个）：%s", n, hit.c_str());
+                        } else if (uiClosedLogs == 5) {
+                            ++uiClosedLogs;   // 之后不再刷屏
+                            LogInfo("已关闭系统音量弹窗：后续同类日志不再重复，"
+                                    "累计次数见教师端状态上报");
+                        }
+                    }
+                }
+                uiArmed = true;
+            } else if (uiArmed) {
+                uiArmed = false;
+                RestoreVolumeUi();     // 把挪出屏幕的浮层放回原位，下课还能正常用
+                LogInfo("已解除锁定：不再关闭系统音量弹窗");
+            }
 
             AudioState st;
             if (audio.Ready()) {
@@ -283,6 +343,15 @@ void VolumeLock::Loop() {
                     }
                     actVolume_ = after.volume;
                     actMuted_  = after.muted;
+                    // 写下去不一定生效：音量弹窗松手后可能又提交一次学生的值。
+                    // 如实记录，避免日志写着"已拉回"而设备其实没动（v2.3.0 就吃过这个亏）。
+                    if (wantLocked && after.ready && after.volume > kSilentEpsilon &&
+                        std::fabs(after.volume - target) > kVolumeTolerance && !retry.warned) {
+                        retry.warned = true;
+                        LogWarn("写入 %d%% 未生效（设备仍为 %d%%），正在重试；"
+                                "多半是系统音量弹窗或第三方软件在抢写",
+                                VolumeToPercent(target), VolumeToPercent(after.volume));
+                    }
                 }
             } else if (!wantLocked) {
                 fightStreak = 0;

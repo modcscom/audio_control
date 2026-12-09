@@ -20,6 +20,11 @@ struct AppConfig {
     bool        guard = true;         // 启用守护进程互保（被结束后自动重启）
     bool        persistPolicy = true; // 锁定策略本地持久化（断网/重启仍生效）
     std::string exitPassword;         // 托盘退出密码（UTF-8）；留空表示禁止退出
+
+    // 锁定期间自动关闭 Windows 系统音量弹窗（点任务栏扬声器图标、
+    // 按音量键、Win+A 快速设置都会弹出它）。关掉之后学生连滑块都拖不到，
+    // 从"抢写音量"变成"没有界面可写"。
+    bool        closeVolumeUi = true;
 };
 
 // exe 所在目录（带结尾反斜杠）

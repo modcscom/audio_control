@@ -41,6 +41,13 @@ public:
     float TargetVolume() const { return volume_.load(); }
     bool  TargetMuted() const  { return muted_.load(); }
 
+    // close_volume_ui：锁定期间自动关闭 Windows 系统音量弹窗。
+    // 必须在 Start() 之前设置（锁定线程会在这一轮里读它）。
+    void SetCloseVolumeUi(bool on) { closeUi_ = on; }
+    bool CloseVolumeUiEnabled() const { return closeUi_.load(); }
+    // 累计关掉了多少个音量弹窗（诊断用：能证明这条策略真的在生效）
+    unsigned ClosedUiCount() const { return uiClosed_.load(); }
+
     // 最近一次采样的设备实际状态（由锁定线程发布）
     AudioState Sample() const;
     std::string DeviceName() const;
@@ -65,6 +72,8 @@ private:
     std::atomic<bool>  ready_{ false };
     std::atomic<unsigned> fights_{ 0 };
     std::atomic<bool>  fallback_{ false };
+    std::atomic<bool>  closeUi_{ true };
+    std::atomic<unsigned> uiClosed_{ 0 };
 
     mutable std::mutex nameMtx_;
     std::string deviceName_;

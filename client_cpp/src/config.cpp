@@ -135,6 +135,7 @@ bool LoadConfig(AppConfig& cfg) {
         cfg.defaultVolume = static_cast<float>(std::atof(Get(kv, "client.default_volume", "0.5").c_str()));
         cfg.guard = ParseBool(Get(kv, "client.guard", "1"), true);
         cfg.persistPolicy = ParseBool(Get(kv, "client.persist_policy", "1"), true);
+        cfg.closeVolumeUi = ParseBool(Get(kv, "client.close_volume_ui", "1"), true);
         cfg.exitPassword = Get(kv, "security.exit_password", cfg.exitPassword);
         cfg.logLevel = std::atoi(Get(kv, "log.level", "1").c_str());
     } else {
@@ -182,7 +183,10 @@ bool SaveConfig(const AppConfig& cfg) {
         << "; auto restart after being killed (1 on / 0 off)\r\n"
         << "guard=" << (cfg.guard ? 1 : 0) << "\r\n"
         << "; persist state across restart / network loss\r\n"
-        << "persist_policy=" << (cfg.persistPolicy ? 1 : 0) << "\r\n\r\n"
+        << "persist_policy=" << (cfg.persistPolicy ? 1 : 0) << "\r\n"
+        << "; close the Windows volume flyout while volume is locked\r\n"
+        << "; 1 = close it (students cannot drag the slider), 0 = only fight for the value\r\n"
+        << "close_volume_ui=" << (cfg.closeVolumeUi ? 1 : 0) << "\r\n\r\n"
         << "[security]\r\n"
         << "; exit password; empty = exit disabled\r\n"
         << "exit_password=" << cfg.exitPassword << "\r\n\r\n"
