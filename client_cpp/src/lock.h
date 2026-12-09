@@ -42,9 +42,10 @@ public:
     bool  TargetMuted() const  { return muted_.load(); }
 
     // close_volume_ui：锁定期间自动关闭 Windows 系统音量弹窗。
+    //   0 = 不拦 / 1 = 按进程名·类名认定后关闭 / 2 = 激进模式
     // 必须在 Start() 之前设置（锁定线程会在这一轮里读它）。
-    void SetCloseVolumeUi(bool on) { closeUi_ = on; }
-    bool CloseVolumeUiEnabled() const { return closeUi_.load(); }
+    void SetCloseVolumeUi(int mode) { closeUi_ = mode; }
+    int  CloseVolumeUiMode() const { return closeUi_.load(); }
     // 累计关掉了多少个音量弹窗（诊断用：能证明这条策略真的在生效）
     unsigned ClosedUiCount() const { return uiClosed_.load(); }
 
@@ -72,7 +73,7 @@ private:
     std::atomic<bool>  ready_{ false };
     std::atomic<unsigned> fights_{ 0 };
     std::atomic<bool>  fallback_{ false };
-    std::atomic<bool>  closeUi_{ true };
+    std::atomic<int>   closeUi_{ 1 };
     std::atomic<unsigned> uiClosed_{ 0 };
 
     mutable std::mutex nameMtx_;

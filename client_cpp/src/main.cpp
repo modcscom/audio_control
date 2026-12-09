@@ -37,6 +37,24 @@ namespace {
         return ToLower(args).find(key) != std::wstring::npos;
     }
 
+    // 取一个整数参数：--watch 25 / --watch=25 都认，取不到就用默认值
+    int IntArg(const std::wstring& args, const wchar_t* key, int defVal) {
+        const std::wstring low = ToLower(args);
+        const std::wstring k = ToLower(key);
+        size_t p = low.find(k);
+        if (p == std::wstring::npos) return defVal;
+        p += k.size();
+        while (p < low.size() && (low[p] == L' ' || low[p] == L'=' || low[p] == L'\t')) ++p;
+        int v = 0;
+        bool any = false;
+        while (p < low.size() && low[p] >= L'0' && low[p] <= L'9') {
+            v = v * 10 + static_cast<int>(low[p] - L'0');
+            any = true;
+            ++p;
+        }
+        return any ? v : defVal;
+    }
+
     std::wstring Utf8ToWide(const std::string& s) {
         if (s.empty()) return L"";
         int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
@@ -471,6 +489,78 @@ namespace {
         if (found == 0) Doc(L"    没有发现音量控制相关的服务\n");
     }
 
+    // 判断"正在跑的进程是不是磁盘上这个新版本"。
+    // 血泪教训：覆盖 exe 后没结束旧进程，再跑 install 脚本时新进程会因单实例
+    // 互斥体立刻退出，磁盘上是 2.3.3、内存里还是 2.3.1 —— 于是"改什么都没好转"。
+    // 这里用"进程启动时间 vs exe 最后修改时间"直接把这种情况戳穿。
+    void DumpVersion() {
+        Doc(L"    本程序版本  = v%hs\n", ac::AppVersion());
+        Doc(L"    程序路径    = %s\n", (ac::ExeDir() + L"AudioEndpointHost.exe").c_str());
+
+        FILETIME exeWrite = { 0, 0 };
+        {
+            const std::wstring exePath = ac::ExeDir() + L"AudioEndpointHost.exe";
+            HANDLE f = ::CreateFileW(exePath.c_str(), GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (f == INVALID_HANDLE_VALUE) {
+                f = ::CreateFileW((ac::ExeDir() + L"AudioEndpointHost32.exe").c_str(), GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            }
+            if (f != INVALID_HANDLE_VALUE) {
+                ::GetFileTime(f, nullptr, nullptr, &exeWrite);
+                ::CloseHandle(f);
+            }
+        }
+
+        HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) {
+            Doc(L"    无法枚举进程\n");
+            return;
+        }
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof(pe);
+        int running = 0;
+        if (::Process32FirstW(snap, &pe)) {
+            do {
+                const std::wstring exe = pe.szExeFile;
+                const std::wstring low = ToLower(exe);
+                if (low != L"audioendpointhost.exe" && low != L"audioendpointhost32.exe") continue;
+                ++running;
+
+                FILETIME created = { 0, 0 }, exited = { 0, 0 }, kernel = { 0, 0 }, user = { 0, 0 };
+                DWORD sid = 0;
+                std::wstring path;
+                HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                if (h) {
+                    ::GetProcessTimes(h, &created, &exited, &kernel, &user);
+                    wchar_t buf[MAX_PATH * 2] = { 0 };
+                    DWORD len = MAX_PATH * 2;
+                    if (::QueryFullProcessImageNameW(h, 0, buf, &len)) path.assign(buf, len);
+                    ::CloseHandle(h);
+                }
+                ::ProcessIdToSessionId(pe.th32ProcessID, &sid);
+
+                Doc(L"    [运行中] PID %lu  Session %lu  %s\n",
+                    static_cast<unsigned long>(pe.th32ProcessID),
+                    static_cast<unsigned long>(sid), path.c_str());
+
+                if ((exeWrite.dwLowDateTime || exeWrite.dwHighDateTime) &&
+                    ::CompareFileTime(&created, &exeWrite) < 0) {
+                    Doc(L"        !! 这个进程启动得比 exe 文件还早 —— 它跑的仍是覆盖前的旧版本。\n");
+                    Doc(L"           结束它再启动，新版本才会生效（重跑 install_autostart.bat 即可）。\n");
+                } else {
+                    Doc(L"        与磁盘上的版本一致（进程启动晚于 exe 修改时间）\n");
+                }
+            } while (::Process32NextW(snap, &pe));
+        }
+        ::CloseHandle(snap);
+        if (running == 0) {
+            Doc(L"    现在没有客户端进程在跑 —— 这种情况下锁定根本不会生效\n");
+        }
+    }
+
     int RunDoctor(bool noPause) {
         EnsureConsole();
         ::SetConsoleOutputCP(CP_UTF8);
@@ -480,6 +570,12 @@ namespace {
         ac::LoadConfig(cfg);
 
         Doc(L"================ 客户端体检 ================\n\n");
+
+        // [0] 放在最前面：先确认"跑的是不是这个版本"，
+        // 否则后面的每一节都可能是在诊断一个根本没在生效的程序。
+        Doc(L"[0] 版本与运行实例\n");
+        DumpVersion();
+        Doc(L"\n");
 
         Doc(L"[1] 配置\n");
         Doc(L"    教师机      = %hs : %d\n", cfg.host.c_str(), cfg.port);
@@ -523,12 +619,17 @@ namespace {
         {
             ac::AppConfig cfg;
             ac::LoadConfig(cfg);
-            Doc(L"    close_volume_ui = %d（%s）\n", cfg.closeVolumeUi ? 1 : 0,
-                cfg.closeVolumeUi ? L"锁定期间自动关闭音量弹窗"
-                                  : L"只抢写音量，不关闭弹窗");
+            const wchar_t* meaning =
+                cfg.closeVolumeUi == 0 ? L"不拦截，只抢写音量"
+                : cfg.closeVolumeUi >= 2 ? L"激进模式：已知面板 + 置顶无标题小浮层都关"
+                                         : L"锁定期间自动关闭识别出的音量面板（默认）";
+            Doc(L"    close_volume_ui = %d（%s）\n", cfg.closeVolumeUi, meaning);
         }
-        Doc(L"    想把弹窗类名查清楚：先点任务栏扬声器图标叫出音量面板，\n");
-        Doc(L"    再执行 AudioEndpointHost.exe --probe-ui，结果见 logs\\probe_ui.txt\n");
+        Doc(L"    查这台机器上音量面板到底长什么样：\n");
+        Doc(L"      AudioEndpointHost.exe --probe-ui --watch 20\n");
+        Doc(L"    然后点一下任务栏扬声器图标并拖动滑块，结果见 logs\\probe_ui.txt\n");
+        Doc(L"    查播放设备清单（是不是拖了另一个设备）：\n");
+        Doc(L"      AudioEndpointHost.exe --probe-audio\n");
         Doc(L"\n");
 
         Doc(L"如果 [2] 里“默认设备”的音量一直被别的程序改回去，\n");
@@ -567,13 +668,59 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR lpCmdLine, int) {
         if (HasArg(args, L"--ensure")) return RunEnsureMode();
 
         // --probe-ui：把当前所有可见顶层窗口列出来。
-        // 用法：先点任务栏扬声器图标把音量面板叫出来，再跑这个命令，
-        // 把输出发回来，就能确定这台机器上音量浮层到底叫什么类名。
+        //   --probe-ui            一次性快照（先点扬声器图标，再跑）
+        //   --probe-ui --watch 20 观察模式：20 秒内窗口一出现/消失就记一条，
+        //                         用户只要在这段时间里点一下扬声器图标即可。
         if (HasArg(args, L"--probe-ui")) {
             EnsureConsole();
-            std::string text = ac::ProbeTopLevelWindows();
+            const int watchSec = HasArg(args, L"--watch")
+                                     ? IntArg(args, L"--watch", 20) : 0;
+            std::string text;
+            std::wstring path;
+            if (watchSec > 0) {
+                std::wprintf(L"观察模式：接下来 %d 秒内，请点任务栏右下角的扬声器图标、\n"
+                             L"拖动一下滑块，再关掉面板。窗口一出现就会被记下来。\n\n",
+                             watchSec);
+                text = ac::WatchTopLevelWindows(watchSec);
+                path = ac::LogDir() + L"probe_ui.txt";
+            } else {
+                text = ac::ProbeTopLevelWindows();
+                path = ac::LogDir() + L"probe_ui.txt";
+            }
             std::wprintf(L"%s", Utf8ToWide(text).c_str());
-            std::wstring path = ac::LogDir() + L"probe_ui.txt";
+            if (ac::WriteTextFile(path, text)) {
+                std::wprintf(L"\n已保存: %s\n", path.c_str());
+            }
+            if (HasArg(args, L"--no-pause")) return 0;
+            std::wprintf(L"按回车键退出...\n");
+            while (!_kbhit()) ::Sleep(100);
+            while (_kbhit()) _getch();
+            return 0;
+        }
+
+        // --probe-audio：把所有播放设备（含非默认设备）的音量/静音列出来。
+        // 排查"学生拖的是另一个设备"这种问题时用。
+        if (HasArg(args, L"--probe-audio")) {
+            EnsureConsole();
+            g_doc.clear();
+            Doc(L"播放设备清单（客户端锁定的是标了\"默认设备\"的那一个）\n");
+            Doc(L"----------------------------------------------------------\n");
+            DumpEndpoints();
+            Doc(L"----------------------------------------------------------\n");
+            Doc(L"如果学生拖滑块时音量变化发生在别的设备上，说明默认设备被换过，\n");
+            Doc(L"把这份清单发回来即可定位。\n");
+            const std::wstring wtext = g_doc;
+            std::string text;
+            {
+                int n = ::WideCharToMultiByte(CP_UTF8, 0, wtext.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (n > 1) {
+                    text.resize(static_cast<size_t>(n), '\0');
+                    ::WideCharToMultiByte(CP_UTF8, 0, wtext.c_str(), -1, &text[0], n, nullptr, nullptr);
+                    text.resize(static_cast<size_t>(n - 1));
+                }
+            }
+            std::wprintf(L"%s", wtext.c_str());
+            const std::wstring path = ac::LogDir() + L"probe_audio.txt";
             if (ac::WriteTextFile(path, text)) {
                 std::wprintf(L"\n已保存: %s\n", path.c_str());
             }

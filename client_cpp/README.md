@@ -1,4 +1,4 @@
-# 机房音量控制 客户端（C++ / VS2022）v2.3.2
+# 机房音量控制 客户端（C++ / VS2022）v2.3.3
 
 ## 编译
 
@@ -20,12 +20,27 @@ python build.py x86 Release
 | `AudioEndpointHost.exe` | x64 主程序（托盘 / 服务 / 守护 三合一） |
 | `AudioEndpointHost32.exe` | 32 位版本，改名为 `AudioEndpointHost.exe` 后使用 |
 | `AudioEndpointHost.ini` | 配置（**必须改 host**） |
-| `install_autostart.bat` | 托盘模式安装：注册表自启 + 计划任务兜底 + 守护进程 |
+| `install_autostart.bat` | 托盘模式安装：注册表自启 + 计划任务兜底 + 守护进程（**会先结束正在运行的旧实例**） |
+| `stop_client.bat` | 升级前必备：删自启/计划任务并结束所有实例，否则新 exe 覆盖不进去 |
 | `uninstall_autostart.bat` | 彻底停止（删自启、删任务、结束进程） |
 | `install_service.bat` / `uninstall_service.bat` | Windows 服务模式（Session 0，无法拦音量键） |
 | `diagnose.bat` | 连不上控制台时双击自检：配置 / 进程 / TCP / 日志一次看完 |
 
 运行时还会生成：`logs/AudioEndpointHost.log`、`logs/crash.txt`、`ac_policy.dat`（锁定策略持久化）。
+
+### 升级学生机的正确顺序（很重要）
+
+运行中的 exe 是**覆盖不掉**的（Windows 会报"文件正在使用中"），而且托盘进程由计划任务
+每 5 分钟拉起一次。所以顺序必须是：
+
+```bat
+stop_client.bat        :: 1. 删任务 + 杀进程，这一步之后才能复制
+:: 2. 把新的 AudioEndpointHost.exe / .ini 覆盖进该目录
+install_autostart.bat  :: 3. 重新注册并启动
+```
+
+跳过第 1 步就直接覆盖，最常见的结果是"文件没换成功"或"换了但跑的还是内存里的旧版本"——
+表现为**改什么配置都没有反应**。`--doctor` 的 `[0] 版本与运行实例` 会直接点出这种情况。
 
 ## 进程名（为什么叫 AudioEndpointHost）
 
@@ -56,7 +71,7 @@ block_keys=1          ; 锁定时拦截音量键
 default_volume=0.5    ; 仅首次运行参考值（不会主动改学生机音量）
 guard=1               ; 守护进程互保
 persist_policy=1      ; 锁定策略落盘，断网/重启后仍生效
-close_volume_ui=1     ; 锁定期间自动关闭系统音量弹窗（1 开 / 0 只抢写音量）
+close_volume_ui=1     ; 0 不拦 / 1 关掉识别出的面板（默认）/ 2 激进模式
 
 [security]
 exit_password=        ; 托盘退出密码；留空 = 禁止退出
@@ -86,46 +101,58 @@ level=1               ; 0 调试 1 信息 2 警告 3 错误
 我们能在 20ms 内把设备值拉回来，但面板显示的还是他拖的那个数——关掉再打开，看到的仍是那个值，
 观感上就是"锁定失效"。与其和它抢写，不如让它根本打不开。
 
-**实测（Windows 10 22H2）**：点任务栏扬声器图标，系统会把 **`SndVol.exe`** 拉起来，
-屏幕上那块竖条面板就是它的一个普通 `#32770` 对话框：
+**两代 Windows 完全不是同一个东西**（这一条踩过坑，务必看清）：
 
-```
-process=SndVol.exe  class=#32770  size=84x343  WS_EX_TOPMOST=1  Z 序第 0 个
-```
+| 系统 | 点任务栏扬声器后弹出的面板 | 窗口特征 |
+| --- | --- | --- |
+| Windows 11 | `SndVol.exe` 的 `#32770` 对话框 | 84×343，TOPMOST，Z 序第 0 个 |
+| **Windows 10**（学生机就是） | `ShellExperienceHost.exe` 里的 XAML 浮层 | 类名 `Windows.UI.Core.CoreWindow`，宿主窗口是**全屏尺寸** |
 
-`#32770` 是所有对话框的通用类名，**靠类名根本认不出它**，所以判定按两条规则走：
+`#32770` 是所有对话框的通用类名，**靠类名根本认不出它**，只能按进程名判。而 Win10 的 XAML 宿主
+窗口是全屏的——v2.3.2 里有一条"尺寸必须 ≤ 1400 才算候选"的过滤，把 Win10 的音量浮层**整体过滤掉了**，
+所以那一版在 Win10 学生机上 `close_volume_ui` 一次都没生效过。v2.3.3 已把尺寸过滤限制在
+"激进模式的外观判断"里，不再参与候选筛选。
+
+判定按三条规则走：
 
 | 规则 | 条件 | 覆盖场景 |
 | --- | --- | --- |
-| 1（首选） | 可见顶层窗口 + 尺寸合理 + **进程 = `SndVol.exe`** | Win10/11 的音量面板、音量合成器 |
-| 2（兜底） | 类名候选（`Windows.UI.Core.CoreWindow` / `NativeHWNDHost` / `XamlExplorerHostIslandWindow` …）+ 外壳进程（`ShellExperienceHost.exe` / `ShellHost.exe` / `explorer.exe`）+ 标题不在黑名单 | Win11 等把浮层挂在系统外壳 XAML 浮岛上的版本 |
+| 1（首选） | **进程 = `SndVol.exe`**（不看类名、不看尺寸） | Win11 音量面板、音量合成器 |
+| 2（兜底） | 类名候选（`Windows.UI.Core.CoreWindow` / `NativeHWNDHost` / `XamlExplorerHostIslandWindow` …）+ 外壳进程（`ShellExperienceHost.exe` / `ShellHost.exe` / `explorer.exe`）+ 标题不在黑名单，**不限尺寸** | Win10 的 XAML 音量浮层 |
+| 3（激进，`close_volume_ui=2`） | 置顶 + 无标题 + 宽 ≤600、高 ≤800，且进程不是外壳/输入法 | 厂商音效面板等"进程名类名都认不出"的自绘音量条 |
 
-关掉的方式是两段式：先 `WM_CLOSE`（音量面板是普通 Win32 对话框，收到就自己收起），
-再把窗口挪到屏幕外（`-32000,-32000`）兜底——UWP 浮层经常无视 `WM_CLOSE`。
-窗口位置会记账，**解除锁定时自动放回原位**，下课学生照样能正常调音量。
+关掉的方式是四段式：
+
+1. `WM_CLOSE`（普通 Win32 对话框收到就自己收起）；
+2. `Esc`（XAML 浮层不吃 `WM_CLOSE`，但会因失活/按键收起）；
+3. 把窗口挪到屏幕外（`-32000,-32000`）兜底，位置记账，**解锁时自动放回原位**；
+4. 如果宿主是 `SndVol.exe`，**直接结束这个进程**——它关窗后往往还活着，缓存里存着学生拖的值，
+   下次点图标就把旧值画出来。杀掉后下次一定是全新实例，读的是设备真实值。
 
 为了不误伤，还做了这些限制：
 
-- 只扫 **Z 序前 64 个**可见顶层窗口（音量面板是 TOPMOST，永远排最前，实测下标 0），每 100ms 一次；
+- 只扫 **Z 序前 64 个**可见顶层窗口（音量面板是 TOPMOST，永远排最前），每 100ms 一次；
 - 距离屏幕外超过 10000px 的窗口不再重复处理；
-- 开始菜单 / 搜索 / 通知中心 / 输入法的宿主进程（`StartMenuExperienceHost.exe`、`SearchHost.exe`、`TextInputHost.exe`）**不在白名单**，标题也做了黑名单；
+- 开始菜单 / 搜索 / 输入法的宿主进程（`StartMenuExperienceHost.exe`、`SearchHost.exe`、`TextInputHost.exe`）**不在白名单**，标题也做了黑名单；
+- 激进模式额外把 `explorer.exe` 等外壳进程排除；
 - 进程名按 pid 缓存，不反复 `OpenProcess`。
 
-实测效果：锁定后点扬声器图标，面板**一次都没露出来**（关闭发生在 10ms 采样间隔之内）；
-未锁定时面板正常停留，不打扰。
-
-**换一台机器如果没生效**，用诊断命令把真实窗口抓出来：
+**换一台机器如果没生效**，用观察模式抓真实窗口（不用掐时间，跑起来再点图标就行）：
 
 ```bat
-:: 先点任务栏扬声器图标把音量面板叫出来，再执行
-AudioEndpointHost.exe --probe-ui
+AudioEndpointHost.exe --probe-ui --watch 20
 ```
 
-结果会打印在控制台并写入 `logs\probe_ui.txt`，`*` 标记的就是当前判定为音量界面的窗口。
-把它发回来就能按实际类名校准（`src/uiclose.cpp` 顶部的三张表）。
+这 20 秒里出现的每个新窗口都会记一条（带 `*` 的是当前会被关掉的），结果同时打印并写入
+`logs\probe_ui.txt`。如果音量面板出现了但没有 `*`，就把它设成 `2` 再试，或者把这份文件发回来。
 
-想关掉这个行为：`close_volume_ui=0`，退回"只抢写音量"。日志会写
-`已启用 close_volume_ui：锁定期间系统音量弹窗会被自动关闭` / `close_volume_ui=0：只抢写音量，不关闭系统音量弹窗`。
+**三种档位**：
+
+| 值 | 行为 |
+| --- | --- |
+| `0` | 不拦，只抢写音量（老行为） |
+| `1` | 默认。关掉识别出的音量面板 |
+| `2` | 激进。连"置顶 + 无标题 + 小尺寸"的未知浮层一起关 |
 
 ## 状态上报约定
 
@@ -198,7 +225,9 @@ AudioEndpointHost.exe --doctor
 | **静音锁定了，学生还能拖音量** | 用本轮及以后的 `AudioEndpointHost.exe`（旧版静音时完全不写音量）。`--doctor` 的 `[3] 进程与开机自启` 会列出残留的旧服务——`Local\` 互斥体只在本会话生效，Session 0 里的旧服务拦不住 |
 | 音量仍被学生改 | 日志 `检测到音量被外部反复修改` / `静音锁定期间音量被改到`——多为第三方音量软件/驱动 |
 | **点扬声器图标面板一闪就没 / 根本打不开** | 这是 `close_volume_ui=1` 的正常行为（锁定期间本该如此）。想让它的音量面板能开，设 `close_volume_ui=0` |
-| **锁定后点扬声器，面板照样能开** | 这台机器的音量面板宿主进程/类名不在白名单。先开面板再跑 `--probe-ui`，把 `logs\probe_ui.txt` 发回来校准 |
+| **锁定后点扬声器，面板照样能开** | ① 先确认改的版本真的在跑：`--doctor` 的 `[0] 版本与运行实例` 如果提示"这个进程比 exe 文件还早"，说明覆盖完 exe 没重启，跑一遍 `install_autostart.bat`（v2.3.3 起它会先结束旧进程）② 再跑 `--probe-ui --watch 20`，把这 20 秒里的窗口事件发回来校准 ③ 仍不行就把 `close_volume_ui` 设成 `2` |
+| **改了配置/换了 exe 但行为没变** | 十有八九是旧进程还在内存里跑。`--doctor` 的 `[0]` 会直接点出来；跑 `install_autostart.bat` 会自动结束旧实例并重启 |
+| 学生拖动后重开面板还是旧值 | v2.3.3 起锁定期间每 1 秒无条件重写一次目标值（日志 `锁定期间启用强制复写`），并对 `SndVol.exe` 关窗后直接结束进程清缓存 |
 | 静音无效 | 日志 `连续 6 次下发静音后仍读不到静音标志` |
 | 客户端反复重启 | 看 `logs/crash.txt` 的异常码；守护进程会持续拉起 |
 | 想彻底停掉 | 管理员运行 `uninstall_autostart.bat`（会删计划任务并结束所有进程） |

@@ -20,6 +20,9 @@
 
 namespace ac {
 
+// 编译进本 exe 的版本号（体检报告、启动日志、教师端都用它）
+const char* AppVersion();
+
 class App {
 public:
     struct Snapshot {

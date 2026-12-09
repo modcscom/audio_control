@@ -135,7 +135,18 @@ bool LoadConfig(AppConfig& cfg) {
         cfg.defaultVolume = static_cast<float>(std::atof(Get(kv, "client.default_volume", "0.5").c_str()));
         cfg.guard = ParseBool(Get(kv, "client.guard", "1"), true);
         cfg.persistPolicy = ParseBool(Get(kv, "client.persist_policy", "1"), true);
-        cfg.closeVolumeUi = ParseBool(Get(kv, "client.close_volume_ui", "1"), true);
+        // close_volume_ui: 0=关 1=按名关闭 2=激进模式。
+        // 老配置里写 "true"/"false" 也要认，所以先试数字，失败再按布尔解析。
+        {
+            const std::string raw = Get(kv, "client.close_volume_ui", "1");
+            int mode = std::atoi(raw.c_str());
+            if (mode == 0 && raw.find_first_of("0123456789") == std::string::npos) {
+                mode = ParseBool(raw, true) ? 1 : 0;    // "true"/"false"/"on"/"off"
+            }
+            if (mode < 0) mode = 0;
+            if (mode > 2) mode = 2;
+            cfg.closeVolumeUi = mode;
+        }
         cfg.exitPassword = Get(kv, "security.exit_password", cfg.exitPassword);
         cfg.logLevel = std::atoi(Get(kv, "log.level", "1").c_str());
     } else {
@@ -185,8 +196,8 @@ bool SaveConfig(const AppConfig& cfg) {
         << "; persist state across restart / network loss\r\n"
         << "persist_policy=" << (cfg.persistPolicy ? 1 : 0) << "\r\n"
         << "; close the Windows volume flyout while volume is locked\r\n"
-        << "; 1 = close it (students cannot drag the slider), 0 = only fight for the value\r\n"
-        << "close_volume_ui=" << (cfg.closeVolumeUi ? 1 : 0) << "\r\n\r\n"
+        << "; 0 = off, 1 = close recognised flyouts, 2 = aggressive\r\n"
+        << "close_volume_ui=" << cfg.closeVolumeUi << "\r\n\r\n"
         << "[security]\r\n"
         << "; exit password; empty = exit disabled\r\n"
         << "exit_password=" << cfg.exitPassword << "\r\n\r\n"

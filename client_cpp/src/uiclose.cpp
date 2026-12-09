@@ -1,8 +1,9 @@
 #include "uiclose.h"
 #include "log.h"
 
-#include <windows.h>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,8 @@ namespace {
     //    规则 1（首选）：可见顶层窗口 + 尺寸合理 + 进程是 SndVol.exe → 关掉
     //    规则 2（兜底）：Win11 等版本里音量浮层挂在系统外壳的 XAML 浮岛上，
     //                   这时才回退到"类名候选 + 外壳进程 + 标题黑名单"
+    //    规则 3（激进，需 close_volume_ui=2）：置顶 + 无标题 + 小尺寸浮层。
+    //                   给"进程名和类名都对不上"的机器兜底。
     //
     //  为什么限制只扫 Z 序前 64 个窗口：EnumWindows 是按 Z 序返回的，
     //  音量面板是 TOPMOST，永远在最前面（实测 idx=0）。只扫前面一小截，
@@ -30,8 +33,11 @@ namespace {
     // -----------------------------------------------------------------------
 
     constexpr int kMaxProbe = 64;      // 每轮最多检查多少个顶层窗口
-    constexpr int kMinSide = 40;       // 小于这个尺寸的窗口不可能是音量面板
-    constexpr int kMaxSide = 1400;     // 大于这个尺寸的多半是别的窗口
+    constexpr int kMinSide = 40;       // 小于这个尺寸的不可能是音量浮层
+
+    // 激进模式的尺寸上限：音量浮层是竖条，宽不过 600、高不过 800
+    constexpr int kAggrMaxW = 600;
+    constexpr int kAggrMaxH = 800;
 
     // 外壳进程（规则 2 用）
     const wchar_t* kHostProcs[] = {
@@ -64,6 +70,22 @@ namespace {
         L"网络",  L"Network",
         L"输入",  L"Microsoft Text Input",
         L"任务栏", L"Taskbar",
+        L"设置",  L"Settings",
+        L"控制面板", L"Control Panel",
+        L"声音",  L"Sound",
+    };
+
+    // 激进模式下也不许关的进程（都是系统外壳/输入相关）
+    const wchar_t* kAggrProcDeny[] = {
+        L"explorer.exe",
+        L"TextInputHost.exe",
+        L"ShellExperienceHost.exe",
+        L"ShellHost.exe",
+        L"StartMenuExperienceHost.exe",
+        L"SearchApp.exe",
+        L"SearchHost.exe",
+        L"AudioEndpointHost.exe",
+        L"AudioEndpointHost32.exe",
     };
 
     std::wstring Lower(const std::wstring& s) {
@@ -156,22 +178,6 @@ namespace {
         ++g_movedCount;
     }
 
-    struct WinInfo {
-        HWND         hwnd = nullptr;
-        DWORD        pid = 0;
-        std::wstring cls;
-        std::wstring title;
-        std::wstring proc;
-        RECT         rect = { 0, 0, 0, 0 };
-        bool         volumeUi = false;   // 判定为音量界面
-    };
-
-    bool SizePlausible(const RECT& r) {
-        const int w = r.right - r.left;
-        const int h = r.bottom - r.top;
-        return w >= kMinSide && h >= kMinSide && w <= kMaxSide && h <= kMaxSide;
-    }
-
     bool TitleDenied(const std::wstring& title) {
         if (title.empty()) return false;        // 音量面板常常没有标题
         for (const wchar_t* d : kTitleDeny) {
@@ -181,27 +187,74 @@ namespace {
     }
 
     // 判定是不是"音量界面"
-    bool IsVolumeUi(const std::wstring& proc, const std::wstring& cls, const std::wstring& title) {
+    //   w/h 只用于激进模式的形状判断，**绝不能**用尺寸上限把候选整体过滤掉：
+    //   Win10 的音量浮层挂在 ShellExperienceHost 的 XAML 宿主里，那个宿主窗口
+    //   是全屏尺寸（实测同类 CoreWindow 是 1920x1080）。v2.3.2 就是被
+    //   "尺寸必须 <= 1400" 这条过滤全挡掉的，所以 Win10 学生机上 close_volume_ui
+    //   一次都没生效过。
+    bool IsVolumeUi(const std::wstring& proc, const std::wstring& cls,
+                    const std::wstring& title, int w, int h,
+                    bool topmost, UiCloseMode mode) {
+        if (mode == UiCloseMode::Off) return false;
+
         // 规则 1：音量应用本体。Win10 实测面板就是一个 #32770 对话框，
-        //         只能靠进程名认，不能看类名。
+        //         只能靠进程名认，不能看类名。（音量合成器也一起关掉，
+        //         锁定期间学生没必要开它。）
         if (Lower(proc) == L"sndvol.exe") return true;
 
-        // 规则 2：系统外壳里的 XAML 浮层（Win11 等）
         if (TitleDenied(title)) return false;
+
+        // 规则 2：系统外壳里的 XAML 浮层（Win10 的音量/亮度浮层、Win11 的浮岛）。
+        //         这类宿主窗口可能是全屏的，所以这里不看尺寸。
         bool clsOk = false;
         for (const wchar_t* part : kClassParts) {
             if (ContainsNoCase(cls, part)) { clsOk = true; break; }
         }
-        if (!clsOk) return false;
-        for (const wchar_t* host : kHostProcs) {
-            if (Lower(proc) == Lower(host)) return true;
+        if (clsOk && w >= kMinSide && h >= kMinSide) {
+            for (const wchar_t* host : kHostProcs) {
+                if (Lower(proc) == Lower(host)) return true;
+            }
+        }
+
+        // 规则 3（激进）：置顶 + 无任何标题 + 竖条尺寸的浮层。
+        // 有些 OEM 机器/OEM 音效面板的音量条是自家程序画的，进程名和类名
+        // 都对不上，只能靠外观特征认。这里把外壳进程排除掉，避免误伤。
+        if (mode == UiCloseMode::Aggressive && topmost && title.empty()) {
+            if (w <= kAggrMaxW && h <= kAggrMaxH && w >= kMinSide && h >= kMinSide) {
+                for (const wchar_t* deny : kAggrProcDeny) {
+                    if (Lower(proc) == Lower(deny)) return false;
+                }
+                return true;
+            }
         }
         return false;
     }
 
+    // 关掉窗口之后还要处理"进程本身"。
+    // SndVol.exe 关掉窗口后进程往往还留着，里面缓存着学生拖的那个音量值——
+    // 下次再点扬声器图标，它把旧值直接画出来，看起来就是"锁定又失效了"。
+    // 所以对确认为音量面板宿主的 SndVol.exe，关窗后直接结束进程，逼系统重新拉一个干净的。
+    int g_killedPids[8] = { 0 };
+    int g_killedCount = 0;
+
+    bool KillProcessOnce(DWORD pid, const std::wstring& proc) {
+        if (Lower(proc) != L"sndvol.exe") return false;
+        for (int i = 0; i < g_killedCount; ++i) {
+            if (g_killedPids[i] == static_cast<int>(pid)) return false;
+        }
+        HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        if (!h) return false;
+        const bool ok = ::TerminateProcess(h, 0) != FALSE;
+        ::CloseHandle(h);
+        if (g_killedCount >= 8) g_killedCount = 0;
+        g_killedPids[g_killedCount++] = static_cast<int>(pid);
+        return ok;
+    }
+
     struct ScanCtx {
-        std::vector<WinInfo>* out = nullptr;
-        bool all = false;    // true = 全部收集（--probe-ui 用），不做音量判定
+        std::vector<UiWinSnapshot>* out = nullptr;
+        bool all = false;    // true = 全部收集（探针用），不做音量判定
+        UiCloseMode mode = UiCloseMode::Normal;
         int  inspected = 0;
     };
 
@@ -214,74 +267,82 @@ namespace {
         if (!ctx->all && ctx->inspected >= kMaxProbe) return FALSE;
         ++ctx->inspected;
 
-        WinInfo info;
+        RECT rc = { 0, 0, 0, 0 };
+        ::GetWindowRect(hwnd, &rc);
+        if (rc.left <= -10000) return TRUE;     // 已经被我们挪出屏幕
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+
+        DWORD pid = 0;
+        ::GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == ::GetCurrentProcessId()) return TRUE;   // 绝不关自己
+        std::wstring proc = ProcNameByPid(pid);
+        if (proc.empty()) return TRUE;
+
+        UiWinSnapshot info;
         info.hwnd = hwnd;
-        ::GetWindowRect(hwnd, &info.rect);
-        if (info.rect.left <= -10000) return TRUE;     // 已经被我们挪出屏幕
-        if (!ctx->all && !SizePlausible(info.rect)) return TRUE;
-
-        ::GetWindowThreadProcessId(hwnd, &info.pid);
-        if (info.pid == ::GetCurrentProcessId()) return TRUE;   // 绝不关自己
-        info.proc = ProcNameByPid(info.pid);
-        if (info.proc.empty()) return TRUE;
-
-        info.cls = GetClassNameStr(hwnd);
+        info.pid  = pid;
+        info.proc = proc;
+        info.cls  = GetClassNameStr(hwnd);
         info.title = GetTitleStr(hwnd);
-        info.volumeUi = IsVolumeUi(info.proc, info.cls, info.title);
+        info.w = w;
+        info.h = h;
+        info.topmost = (::GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        info.volumeUi = IsVolumeUi(proc, info.cls, info.title, w, h, info.topmost, ctx->mode);
 
         if (ctx->all || info.volumeUi) ctx->out->push_back(info);
         return TRUE;
     }
 
-    void Collect(std::vector<WinInfo>& out, bool all) {
-        out.clear();
-        ScanCtx ctx;
-        ctx.out = &out;
-        ctx.all = all;
-        ::EnumWindows(&EnumProc, reinterpret_cast<LPARAM>(&ctx));
-    }
-
-    void Describe(const WinInfo& w, std::string& utf8) {
-        char buf[560];
+    void Describe(const UiWinSnapshot& w, std::string& utf8) {
+        char buf[640];
         _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                    "process=%s class=%s size=%ldx%ld title=%s",
+                    "process=%s class=%s size=%dx%d topmost=%d title=%s",
                     WideToUtf8(w.proc).c_str(), WideToUtf8(w.cls).c_str(),
-                    static_cast<long>(w.rect.right - w.rect.left),
-                    static_cast<long>(w.rect.bottom - w.rect.top),
+                    w.w, w.h, w.topmost ? 1 : 0,
                     WideToUtf8(w.title).c_str());
         utf8.assign(buf);
     }
 
 } // namespace
 
-bool UiHit::describe(std::string& utf8) {
-    char buf[560];
-    _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                "process=%s class=%s size=%dx%d title=%s",
-                WideToUtf8(proc).c_str(), WideToUtf8(cls).c_str(), w, h,
-                WideToUtf8(title).c_str());
-    utf8.assign(buf);
-    return true;
+std::vector<UiWinSnapshot> SnapshotTopLevel(bool all, UiCloseMode mode) {
+    std::vector<UiWinSnapshot> out;
+    ScanCtx ctx;
+    ctx.out = &out;
+    ctx.all = all;
+    ctx.mode = mode;
+    ::EnumWindows(&EnumProc, reinterpret_cast<LPARAM>(&ctx));
+    return out;
 }
 
-int CloseVolumeUi(std::string* desc) {
-    std::vector<WinInfo> wins;
-    Collect(wins, false);
-    if (wins.empty()) return 0;
+int CloseVolumeUi(UiCloseMode mode, std::string* desc) {
+    if (mode == UiCloseMode::Off) return 0;
+    std::vector<UiWinSnapshot> wins = SnapshotTopLevel(false, mode);
 
     int closed = 0;
     for (auto& w : wins) {
         if (!w.volumeUi) continue;
 
         // 1) 先礼后兵：标准关闭消息。音量面板是普通 Win32 对话框（#32770），
-        //    收到 WM_CLOSE 就会自己收起，SndVol.exe 通常也随之退出。
+        //    收到 WM_CLOSE 就会自己收起。
         ::PostMessageW(w.hwnd, WM_CLOSE, 0, 0);
-        // 2) 兜底：UWP / XAML 浮层经常无视 WM_CLOSE（它由外壳统一管理），
-        //    直接挪到屏幕外——学生看不到也点不到滑块，松手时自然提交不了任何值。
-        POINT origin = { w.rect.left, w.rect.top };
+        // 2) XAML 浮层（Win10 的 ShellExperienceHost 那类）不吃 WM_CLOSE，
+        //    但按 Esc / 让它失去激活都会自己收起。
+        ::PostMessageW(w.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        ::PostMessageW(w.hwnd, WM_KEYUP, VK_ESCAPE, 0);
+        // 3) 兜底：直接挪到屏幕外——学生看不到也点不到滑块，
+        //    松手时自然提交不了任何值。全屏宿主窗口也照挪（它只存在于浮层
+        //    显示期间，挪走等于收起），解锁时 RestoreVolumeUi 再放回去。
+        POINT origin = { 0, 0 };
+        RECT rc = { 0, 0, 0, 0 };
+        if (::GetWindowRect(w.hwnd, &rc)) { origin.x = rc.left; origin.y = rc.top; }
         ::SetWindowPos(w.hwnd, nullptr, -32000, -32000, 0, 0,
                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         RememberMoved(w.hwnd, origin);
+        // 4) 杀手锏：SndVol.exe 关窗后进程常常还活着，缓存着学生拖的值。
+        //    直接结束它，下次打开一定是全新实例、读的是设备真实值。
+        KillProcessOnce(w.pid, w.proc);
 
         ++closed;
         if (desc) Describe(w, *desc);
@@ -297,34 +358,103 @@ void RestoreVolumeUi() {
                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
     g_movedCount = 0;
+    g_killedCount = 0;
+}
+
+static void AppendLine(std::string& out, const UiWinSnapshot& w, bool hit,
+                       const char* mark) {
+    char line[900];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "%s%s %-24s | %-40s | %4dx%-4d | top=%d | %s\n",
+                hit ? "*" : " ",
+                mark,
+                WideToUtf8(w.proc).c_str(),
+                WideToUtf8(w.cls).c_str(),
+                w.w, w.h,
+                w.topmost ? 1 : 0,
+                WideToUtf8(w.title).c_str());
+    out += line;
 }
 
 std::string ProbeTopLevelWindows() {
-    std::vector<WinInfo> wins;
-    Collect(wins, true);
+    std::vector<UiWinSnapshot> wins = SnapshotTopLevel(true, UiCloseMode::Normal);
 
     std::string out;
-    out += "疑似音量界面的可见顶层窗口（共 " + std::to_string(wins.size()) + " 个）\n";
+    out += "顶层可见窗口（共 " + std::to_string(wins.size()) + " 个，按 Z 序，0 在最前）\n";
     out += "命中规则：进程 = SndVol.exe，或 类名候选 + 外壳进程 + 标题不黑名单\n";
     out += "--------------------------------------------------------------------------\n";
-    if (wins.empty()) out += "  （没有命中，此刻音量面板应该没开着）\n";
     int idx = 0;
+    bool anyHit = false;
     for (const auto& w : wins) {
-        char line[760];
-        _snprintf_s(line, sizeof(line), _TRUNCATE,
-                    "%s[%02d] %-24s | %-40s | %4ldx%-4ld | %s\n",
-                    w.volumeUi ? "*" : " ",
-                    idx++,
-                    WideToUtf8(w.proc).c_str(),
-                    WideToUtf8(w.cls).c_str(),
-                    static_cast<long>(w.rect.right - w.rect.left),
-                    static_cast<long>(w.rect.bottom - w.rect.top),
-                    WideToUtf8(w.title).c_str());
-        out += line;
+        char mark[16];
+        _snprintf_s(mark, sizeof(mark), _TRUNCATE, "[%02d]", idx++);
+        if (w.volumeUi) {
+            anyHit = true;
+            char m2[24];
+            _snprintf_s(m2, sizeof(m2), _TRUNCATE, "%s<<<命中", mark);
+            AppendLine(out, w, true, m2);
+        } else {
+            AppendLine(out, w, false, mark);
+        }
     }
+    if (!anyHit) out += "  （没有命中——此刻音量面板应该没开着）\n";
     out += "--------------------------------------------------------------------------\n";
     out += "用法：先点任务栏扬声器图标把音量面板叫出来，再执行本命令。\n";
-    out += "如果面板明明是开着的却显示\"没有命中\"，把这段发回来即可精确校准。\n";
+    out += "面板开着却显示\"没有命中\"时，改用 --probe-ui --watch 20 观察模式。\n";
+    return out;
+}
+
+std::string WatchTopLevelWindows(int seconds, int* cancelFlag) {
+    if (seconds <= 0) seconds = 15;
+    std::string out;
+    out += "==== 音量弹窗观察模式（" + std::to_string(seconds) + " 秒）====\n";
+    out += "现在请：点任务栏右下角的扬声器图标，拖动一下滑块，再关掉面板。\n";
+    out += "任何新出现/消失的顶层窗口都会被记下来。\n";
+    out += "--------------------------------------------------------------------------\n";
+
+    std::map<HWND, UiWinSnapshot> prev;
+    for (auto& w : SnapshotTopLevel(true, UiCloseMode::Aggressive)) prev[w.hwnd] = w;
+
+    const ULONGLONG t0 = ::GetTickCount64();
+    while ((::GetTickCount64() - t0) < static_cast<ULONGLONG>(seconds) * 1000) {
+        if (cancelFlag && *cancelFlag) break;
+        ::Sleep(30);
+        std::vector<UiWinSnapshot> now = SnapshotTopLevel(true, UiCloseMode::Aggressive);
+        const ULONGLONG el = ::GetTickCount64() - t0;
+
+        for (auto& w : now) {
+            auto it = prev.find(w.hwnd);
+            if (it == prev.end()) {
+                char head[64];
+                _snprintf_s(head, sizeof(head), _TRUNCATE, "+%5llums 出现", el);
+                AppendLine(out, w, w.volumeUi, head);
+            } else if (it->second.w != w.w || it->second.h != w.h) {
+                char head[64];
+                _snprintf_s(head, sizeof(head), _TRUNCATE, "~%5llums 尺寸变化", el);
+                AppendLine(out, w, w.volumeUi, head);
+            }
+            prev[w.hwnd] = w;
+        }
+        for (auto it = prev.begin(); it != prev.end();) {
+            bool still = false;
+            for (auto& w : now) {
+                if (w.hwnd == it->first) { still = true; break; }
+            }
+            if (!still) {
+                char head[64];
+                _snprintf_s(head, sizeof(head), _TRUNCATE, "-%5llums 消失", el);
+                AppendLine(out, it->second, it->second.volumeUi, head);
+                it = prev.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    out += "--------------------------------------------------------------------------\n";
+    out += "带 * 的就是当前 close_volume_ui 会关掉的窗口。\n";
+    out += "如果音量面板出现了但没有 *，说明它的进程名/类名不是已知的那些，\n";
+    out += "可以把 close_volume_ui 设成 2（激进模式）再试，或把这段发回来。\n";
     return out;
 }
 

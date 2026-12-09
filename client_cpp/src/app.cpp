@@ -19,7 +19,7 @@
 namespace ac {
 
 namespace {
-    const char* kVersion = "2.3.2";
+    const char* kVersion = "2.3.3";
 
     std::string WideToUtf8(const std::wstring& w) {
         if (w.empty()) return "";
@@ -147,10 +147,13 @@ bool App::Start(const AppConfig& cfg, bool interactive, bool guard) {
 
     // close_volume_ui：锁定时自动关掉系统音量弹窗，必须在 Start() 之前设好
     lock_.SetCloseVolumeUi(cfg_.closeVolumeUi);
-    if (cfg_.closeVolumeUi) {
-        LogInfo("已启用 close_volume_ui：锁定期间系统音量弹窗会被自动关闭");
-    } else {
+    if (cfg_.closeVolumeUi == 0) {
         LogInfo("close_volume_ui=0：只抢写音量，不关闭系统音量弹窗");
+    } else if (cfg_.closeVolumeUi >= 2) {
+        LogInfo("已启用 close_volume_ui=2（激进模式）：锁定期间除已知音量面板外，"
+                "置顶且无标题的小浮层也会被关掉");
+    } else {
+        LogInfo("已启用 close_volume_ui：锁定期间系统音量弹窗会被自动关闭");
     }
 
     lock_.Start();
@@ -471,5 +474,7 @@ void App::OnMessage(const tj::Value& msg) {
         HandleCommand(type, data);
     }
 }
+
+const char* AppVersion() { return kVersion; }
 
 } // namespace ac

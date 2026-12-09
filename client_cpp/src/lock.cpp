@@ -98,7 +98,18 @@ void VolumeLock::Loop() {
 
     auto settleUntil = steady_clock::now();
     auto lastWarnAt  = steady_clock::now() - seconds(60);
+    auto lastReadWarnAt = steady_clock::now() - seconds(60);
     int  fightStreak = 0;
+
+    // 锁定期间的"强制复写"节奏。
+    // 为什么需要：Windows 的音量面板（尤其 Win10 的 XAML 浮层）会缓存一份
+    // 音量值，我们按通知纠正的那一次可能被它松手时的补提交盖掉。而"读回来
+    // 的值看着已经是目标值、学生重新打开面板却还是他拖的那个数"这种玄学
+    // 现象，只靠回读判断是查不出来的。既然锁定期间设备本来就该等于目标值，
+    // 那就干脆定时无条件重写一遍——设备上永远是老师要的值。
+    constexpr int kForceWriteMs = 1000;
+    auto nextForceWrite = steady_clock::now();
+    unsigned forceWrites = 0;
 
     // 静音策略（本文件最关键的一段）：
     //   1) 优先用"静音标志"表达静音：静音标志生效后不再反复写它，避免无意义的重写。
@@ -183,12 +194,13 @@ void VolumeLock::Loop() {
             //
             // 放在读设备状态之前：先关掉面板，下面这一轮读到的就是面板收起后
             // 的真实值，必要时当轮就能纠正，不用再多等一个周期。
-            if (closeUi_.load() && wantLocked) {
+            const UiCloseMode uiMode = static_cast<UiCloseMode>(closeUi_.load());
+            if (uiMode != UiCloseMode::Off && wantLocked) {
                 const auto scanNow = steady_clock::now();
                 if (scanNow - lastUiScan >= milliseconds(kUiScanMs)) {
                     lastUiScan = scanNow;
                     std::string hit;
-                    const int n = CloseVolumeUi(&hit);
+                    const int n = CloseVolumeUi(uiMode, &hit);
                     if (n > 0) {
                         uiClosed_.fetch_add(static_cast<unsigned>(n));
                         if (uiClosedLogs < 5) {
@@ -209,16 +221,35 @@ void VolumeLock::Loop() {
             }
 
             AudioState st;
+            bool readOk = false;
+            const auto now = steady_clock::now();
             if (audio.Ready()) {
-                if (!audio.GetVolume(st.volume)) audio.GetVolume(st.volume);
-                if (!audio.GetMute(st.muted))   audio.GetMute(st.muted);
+                float v = 0.0f;
+                bool  m = false;
+                const bool okV = audio.GetVolume(v);
+                const bool okM = audio.GetMute(m);
+                if (okV) st.volume = v;
+                if (okM) st.muted  = m;
                 st.ready = audio.Ready();
+                readOk = okV;
+                // 读失败绝不能当成"设备音量为 0"！
+                // 旧代码 `if (!GetVolume(v)) GetVolume(v);` 读失败时 v 保持 0，
+                // 后面 `st.volume > kSilentEpsilon` 就判定成"驱动静音报了 0"，
+                // 于是永远不去纠正——设备被学生拖到 93%，我们却认为它是 0。
+                // 现在读失败明确标成"这次状态不可用"，并让下面的盲写接管。
+                if (!okV) {
+                    st.ready = false;
+                    if (now - lastReadWarnAt >= seconds(30)) {
+                        lastReadWarnAt = now;
+                        LogWarn("读取设备音量失败（GetMasterVolumeLevelScalar 返回错误），"
+                                "锁定期间将按固定节奏盲写目标值");
+                    }
+                }
             }
             ready_     = st.ready;
             actVolume_ = st.volume;
             actMuted_  = st.muted;
 
-            const auto now = steady_clock::now();
             bool wrote = false;
 
             if (st.ready && (wantLocked || applyNow) && now >= settleUntil) {
@@ -355,6 +386,22 @@ void VolumeLock::Loop() {
                 }
             } else if (!wantLocked) {
                 fightStreak = 0;
+            }
+
+            // 强制复写兜底（见上面 kForceWriteMs 的说明）。
+            // 只在锁定期间做，且避开静音时驱动把音量报 0 的情况。
+            if (wantLocked && now >= nextForceWrite && now >= settleUntil) {
+                nextForceWrite = now + milliseconds(kForceWriteMs);
+                const float aim = muteFallback ? 0.0f : target;
+                const bool driverMuteZero = wantMute && st.ready && st.volume <= kSilentEpsilon;
+                if (!driverMuteZero && audio.SetVolume(aim)) {
+                    wrote = true;
+                    ++forceWrites;
+                    if (forceWrites == 3) {
+                        LogInfo("锁定期间启用强制复写：每 %d ms 把目标值重新写一遍"
+                                "（防止面板缓存覆盖回读结果）", kForceWriteMs);
+                    }
+                }
             }
 
             // 静音且静音标志已生效时不必高频写，但还要盯住音量有没有被拖动，
