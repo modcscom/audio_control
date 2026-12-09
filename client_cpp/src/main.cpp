@@ -1,0 +1,615 @@
+// ---------------------------------------------------------------------------
+//  main.cpp - 客户端入口（托盘模式 / 控制台调试模式 / 服务安装 / 守护进程）
+// ---------------------------------------------------------------------------
+#include "app.h"
+#include "config.h"
+#include "guard.h"
+#include "log.h"
+#include "service.h"
+#include "tray.h"
+
+#include <windows.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <conio.h>
+#include <cwctype>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <propvarutil.h>
+#include <tlhelp32.h>
+
+#pragma comment(lib, "comctl32.lib")
+
+namespace {
+
+    std::wstring ToLower(std::wstring s) {
+        for (auto& c : s) c = static_cast<wchar_t>(::towlower(c));
+        return s;
+    }
+
+    bool HasArg(const std::wstring& args, const wchar_t* key) {
+        return ToLower(args).find(key) != std::wstring::npos;
+    }
+
+    std::wstring Utf8ToWide(const std::string& s) {
+        if (s.empty()) return L"";
+        int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+        if (n <= 0) return L"";
+        std::wstring out(static_cast<size_t>(n), L'\0');
+        ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &out[0], n);
+        out.resize(static_cast<size_t>(n - 1));
+        return out;
+    }
+
+    void EnsureConsole() {
+        if (!::AttachConsole(ATTACH_PARENT_PROCESS)) {
+            ::AllocConsole();
+        }
+        FILE* f = nullptr;
+        freopen_s(&f, "CONOUT$", "w", stdout);
+        freopen_s(&f, "CONOUT$", "w", stderr);
+        freopen_s(&f, "CONIN$", "r", stdin);
+        ::SetConsoleTitleW(L"Audio Endpoint Host - Console");
+        // 新部署的目录可能还没有 logs\，先建出来，否则体检报告/crash.txt 都写不进去
+        ::CreateDirectoryW(ac::LogDir().c_str(), nullptr);
+    }
+
+    void SetDpiAware() {
+        typedef BOOL(WINAPI* SetDpiFn)(HANDLE);
+        HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+        if (user32) {
+            auto fn = reinterpret_cast<SetDpiFn>(::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+            if (fn) {
+                if (fn(reinterpret_cast<HANDLE>(-4))) return;   // PER_MONITOR_AWARE_V2
+            }
+        }
+        ::SetProcessDPIAware();
+    }
+
+    // 崩溃时只写日志，不弹框（守护进程会立刻把客户端拉起来）
+    LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
+        wchar_t path[MAX_PATH] = { 0 };
+        ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring p = path;
+        size_t pos = p.find_last_of(L"\\/");
+        p = (pos == std::wstring::npos ? std::wstring(L".") : p.substr(0, pos)) + L"\\logs\\crash.txt";
+        SYSTEMTIME st;
+        ::GetLocalTime(&st);
+        FILE* f = nullptr;
+        _wfopen_s(&f, p.c_str(), L"a, ccs=UTF-8");
+        if (f) {
+            std::fwprintf(f, L"[%04d-%02d-%02d %02d:%02d:%02d] 崩溃 code=0x%08X addr=%p thread=%lu\n",
+                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                          info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0,
+                          info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress : nullptr,
+                          ::GetCurrentThreadId());
+            std::fclose(f);
+        }
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    std::wstring BuildInfoText() {
+        ac::App& app = ac::App::Get();
+        auto s = app.GetSnapshot();
+        wchar_t buf[320];
+        // 托盘提示一律用英文：这行字学生把鼠标停在图标上就能看到，
+        // 写成"已锁定/已静音"等于直接告诉他哪里能关。
+        _snwprintf_s(buf, _TRUNCATE,
+                     L"%s | %d%%%s%s | %s",
+                     s.connected ? L"Connected" : L"Offline",
+                     static_cast<int>(s.volume * 100 + 0.5f),
+                     s.muted ? L" | Muted" : L"",
+                     s.locked ? L" | Locked" : L"",
+                     s.audioReady ? L"Audio OK" : L"Audio N/A");
+        return buf;
+    }
+
+    int RunTray(HINSTANCE hinst) {
+        HANDLE mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\AudioClientTrayMutex");
+        if (mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+            MessageBoxW(nullptr, L"Audio Endpoint Host is already running.",
+                        L"Audio Endpoint Host", MB_ICONINFORMATION | MB_OK);
+            return 0;
+        }
+
+        INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES };
+        ::InitCommonControlsEx(&icc);
+        SetDpiAware();
+
+        ac::AppConfig cfg;
+        ac::LoadConfig(cfg);
+        ac::LogInit(ac::LogDir(), static_cast<ac::LogLevel>(cfg.logLevel));
+        ac::LogInfo("==== 客户端（托盘模式）启动 ====");
+
+        ac::App& app = ac::App::Get();
+        ac::Tray tray;
+
+        // 监听器必须在 Start 之前挂上，避免状态线程读到未初始化的回调
+        app.SetStatusListener([&tray](const ac::App::Snapshot&) { tray.UpdateStatus(); });
+
+        if (!tray.Create(hinst,
+                         [&tray]() {
+                             // 托盘"退出"：必须通过管理员密码校验
+                             if (!tray.AskPassword()) return;
+                             ac::LogWarn("管理员校验通过，客户端退出");
+                             ac::App::Get().Stop();
+                             ::PostQuitMessage(0);
+                         },
+                         []() { ac::App::Get().Reconnect(); },
+                         []() {
+                             std::wstring dir = ac::LogDir();
+                             ::ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                         },
+                         Utf8ToWide(cfg.exitPassword))) {
+            MessageBoxW(nullptr, L"创建系统托盘图标失败，程序退出。", L"Audio Endpoint Host", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+
+        tray.SetInfoProvider([]() { return BuildInfoText(); });
+
+        if (cfg.exitPassword.empty()) {
+            ac::LogInfo("未设置退出密码：托盘退出已禁用");
+        }
+
+        app.Start(cfg, true, true);
+
+        tray.Balloon(L"Audio Endpoint Host",
+                     L"Service started.", NIIF_INFO);
+        int rc = tray.Run();
+
+        app.Stop();
+        tray.Destroy();
+        if (mutex) ::CloseHandle(mutex);
+        return rc;
+    }
+
+    int RunConsole() {
+        EnsureConsole();
+        SetDpiAware();
+
+        ac::AppConfig cfg;
+        ac::LoadConfig(cfg);
+        ac::LogInit(ac::LogDir(), ac::LogLevel::Debug);
+        ac::LogInfo("==== 客户端（控制台模式）启动 ====");
+
+        std::wprintf(L"服务器: %hs:%d  计算机名: %hs\n", cfg.host.c_str(), cfg.port, cfg.name.c_str());
+        std::wprintf(L"按回车键退出...\n\n");
+
+        ac::App& app = ac::App::Get();
+        app.Start(cfg, true);
+
+        while (!_kbhit()) {
+            ::Sleep(2000);
+            auto s = app.GetSnapshot();
+            std::wprintf(L"[%s] 音量 %3d%%  静音:%s  锁定:%s  音量键拦截:%s\n",
+                         s.connected ? L"在线" : L"离线",
+                         static_cast<int>(s.volume * 100 + 0.5f),
+                         s.muted ? L"是" : L"否",
+                         s.locked ? L"是" : L"否",
+                         s.keysBlocked ? L"是" : L"否");
+        }
+        while (_kbhit()) _getch();
+
+        app.Stop();
+        std::wprintf(L"已退出。\n");
+        ::Sleep(600);
+        return 0;
+    }
+
+    // --guard <pid>
+    int RunGuardMode(const std::wstring& args) {
+        size_t pos = ToLower(args).find(L"--guard");
+        unsigned long pid = 0;
+        if (pos != std::wstring::npos) {
+            pid = static_cast<unsigned long>(::_wtoi(args.c_str() + pos + 7));
+        }
+        if (pid == 0) return 0;
+        return ac::RunGuard(pid);
+    }
+
+    // --ensure：由计划任务定时调用，客户端没在跑就拉起（兜底防杀）
+    int RunEnsureMode() {
+        HANDLE m = ::OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\AudioClientTrayMutex");
+        if (m) {
+            ::CloseHandle(m);
+            return 0;   // 已在运行
+        }
+        wchar_t path[MAX_PATH] = { 0 };
+        ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring exe = path;
+        size_t pos = exe.find_last_of(L"\\/");
+        std::wstring dir = (pos == std::wstring::npos) ? L"." : exe.substr(0, pos);
+        std::wstring cmd = L"\"" + exe + L"\"";
+        STARTUPINFOW si = { 0 };
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = { 0 };
+        if (::CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr,
+                             dir.c_str(), &si, &pi)) {
+            ac::LogInit(ac::LogDir(), ac::LogLevel::Info);
+            ac::LogInfo("计划任务兜底：客户端未运行，已重新启动 (PID %lu)", pi.dwProcessId);
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+        }
+        return 0;
+    }
+
+    // --doctor：一次性体检。把"到底有几个播放设备、谁在改音量、有几个客户端实例"
+    // 全部摊开，避免再靠猜。
+    // 输出同时进控制台和 logs\doctor.txt（UTF-8），用户可以直接把文件发过来。
+    std::wstring g_doc;
+
+    void Doc(const wchar_t* fmt, ...) {
+        wchar_t buf[1024];
+        va_list ap;
+        va_start(ap, fmt);
+        _vsnwprintf_s(buf, _TRUNCATE, fmt, ap);
+        va_end(ap);
+        std::wprintf(L"%s", buf);
+        g_doc += buf;
+    }
+
+    void DumpEndpoints() {
+        HRESULT hrCo = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        IMMDeviceEnumerator* en = nullptr;
+        HRESULT hr = ::CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&en));
+        if (FAILED(hr) || !en) {
+            Doc(L"    枚举失败 hresult=0x%08X\n", static_cast<unsigned>(hr));
+            if (SUCCEEDED(hrCo)) ::CoUninitialize();
+            return;
+        }
+
+        LPWSTR defId = nullptr;
+        IMMDevice* def = nullptr;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &def)) && def) {
+            def->GetId(&defId);
+        }
+
+        IMMDeviceCollection* col = nullptr;
+        if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) {
+            Doc(L"    枚举播放设备失败\n");
+        } else {
+            UINT count = 0;
+            col->GetCount(&count);
+            if (count == 0) Doc(L"    没有活动的播放设备\n");
+            for (UINT i = 0; i < count; ++i) {
+                IMMDevice* d = nullptr;
+                if (FAILED(col->Item(i, &d)) || !d) continue;
+
+                LPWSTR id = nullptr;
+                d->GetId(&id);
+                bool isDefault = defId && id && wcscmp(defId, id) == 0;
+
+                std::wstring name = L"(未知设备)";
+                IPropertyStore* store = nullptr;
+                if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &store)) && store) {
+                    PROPVARIANT var;
+                    ::PropVariantInit(&var);
+                    if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &var)) &&
+                        var.vt == VT_LPWSTR && var.pwszVal) {
+                        name = var.pwszVal;
+                    }
+                    ::PropVariantClear(&var);
+                    store->Release();
+                }
+
+                float vol = -1.0f;
+                bool muted = false;
+                bool haveVol = false;
+                IAudioEndpointVolume* ep = nullptr;
+                if (SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                          reinterpret_cast<void**>(&ep))) && ep) {
+                    haveVol = SUCCEEDED(ep->GetMasterVolumeLevelScalar(&vol));
+                    BOOL m = FALSE;
+                    if (SUCCEEDED(ep->GetMute(&m))) muted = (m != FALSE);
+                    ep->Release();
+                }
+
+                if (haveVol) {
+                    Doc(L"    [%u] %s  音量 %d%%  静音 %s%s\n", i, name.c_str(),
+                                 static_cast<int>(vol * 100 + 0.5f), muted ? L"是" : L"否",
+                                 isDefault ? L"   <<< 默认设备（客户端控制的就是它）" : L"");
+                } else {
+                    Doc(L"    [%u] %s  音量读取失败%s\n", i, name.c_str(),
+                                 isDefault ? L"   <<< 默认设备" : L"");
+                }
+
+                if (id) ::CoTaskMemFree(id);
+                d->Release();
+            }
+            col->Release();
+        }
+
+        if (defId) ::CoTaskMemFree(defId);
+        if (def) def->Release();
+        en->Release();
+        if (SUCCEEDED(hrCo)) ::CoUninitialize();
+    }
+
+    void DumpProcesses() {
+        // 这些进程名都可能主动改本机音量，和我们抢控制权
+        const wchar_t* suspects[] = {
+            L"mythware", L"topdomain", L"studentmain", L"tdesktop", L"classroom",
+            L"realtek", L"rtk", L"nahimic", L"waves", L"dolby",
+            L"voicemeeter", L"vban", L"vbcable", L"python"
+        };
+
+        HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) {
+            Doc(L"    无法枚举进程\n");
+            return;
+        }
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof(pe);
+        int clientCount = 0;
+        int suspectCount = 0;
+        if (::Process32FirstW(snap, &pe)) {
+            do {
+                std::wstring exe = pe.szExeFile;
+                std::wstring low;
+                for (auto c : exe) low.push_back(static_cast<wchar_t>(::towlower(c)));
+
+                if (low == L"audioendpointhost.exe" || low == L"audioendpointhost32.exe") {
+                    Doc(L"    [服务进程] %s  PID %lu\n", exe.c_str(), pe.th32ProcessID);
+                    ++clientCount;
+                    continue;
+                }
+                // 旧文件名：一旦还在跑，就有第二个写入者，必须卸掉
+                if (low == L"ac_client.exe" || low == L"ac_client_x86.exe") {
+                    Doc(L"    [旧版客户端] %s  PID %lu  !! 会与本程序抢音量，请卸载\n",
+                                 exe.c_str(), pe.th32ProcessID);
+                    ++suspectCount;
+                    continue;
+                }
+                for (const wchar_t* s : suspects) {
+                    if (low.find(s) != std::wstring::npos) {
+                        Doc(L"    [可能抢音量] %s  PID %lu\n", exe.c_str(), pe.th32ProcessID);
+                        ++suspectCount;
+                        break;
+                    }
+                }
+            } while (::Process32NextW(snap, &pe));
+        }
+        ::CloseHandle(snap);
+
+        if (clientCount == 0) Doc(L"    没有本程序实例在跑\n");
+        else if (clientCount > 1) {
+            Doc(L"    !! 有 %d 个客户端实例同时在跑，它们会互相抢音量，这是 0/55 跳的直接原因\n",
+                         clientCount);
+        }
+        if (suspectCount == 0) Doc(L"    未发现其它音量控制程序\n");
+    }
+
+    // 旧版 Python 客户端是用 nssm 注册成服务的，服务跑在 Session 0：
+    // 它和托盘版不在同一个会话里，Local\ 互斥体拦不住它，两边会同时写同一个音频端点。
+    // 这里把可疑服务直接列出来，省得靠猜。
+    void DumpServices() {
+        SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE);
+        if (!scm) {
+            Doc(L"    无法枚举服务（权限不足）\n");
+            return;
+        }
+
+        DWORD needed = 0, count = 0, resume = 0;
+        ::EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
+                                nullptr, 0, &needed, &count, &resume, nullptr);
+        if (needed == 0) {
+            ::CloseServiceHandle(scm);
+            Doc(L"    枚举服务失败\n");
+            return;
+        }
+
+        std::vector<BYTE> buf(needed + 8192);
+        if (!::EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
+                                     buf.data(), static_cast<DWORD>(buf.size()),
+                                     &needed, &count, &resume, nullptr)) {
+            ::CloseServiceHandle(scm);
+            Doc(L"    枚举服务失败\n");
+            return;
+        }
+
+        auto items = reinterpret_cast<ENUM_SERVICE_STATUS_PROCESSW*>(buf.data());
+        int found = 0;
+        for (DWORD i = 0; i < count; ++i) {
+            std::wstring name = items[i].lpServiceName ? items[i].lpServiceName : L"";
+            std::wstring disp = items[i].lpDisplayName ? items[i].lpDisplayName : L"";
+
+            std::wstring path;
+            SC_HANDLE h = ::OpenServiceW(scm, name.c_str(), SERVICE_QUERY_CONFIG);
+            if (h) {
+                DWORD need2 = 0;
+                ::QueryServiceConfigW(h, nullptr, 0, &need2);
+                if (need2) {
+                    std::vector<BYTE> cb(need2);
+                    auto cfg = reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(cb.data());
+                    if (::QueryServiceConfigW(h, cfg, need2, &need2) && cfg->lpBinaryPathName) {
+                        path = cfg->lpBinaryPathName;
+                    }
+                }
+                ::CloseServiceHandle(h);
+            }
+            // nssm 注册的服务，真正的程序路径在 Parameters\Application 里，
+            // BinaryPathName 只是 nssm.exe 本身，不读这一项就会漏判。
+            {
+                std::wstring key = L"SYSTEM\\CurrentControlSet\\Services\\" + name + L"\\Parameters";
+                wchar_t app[MAX_PATH * 2] = { 0 };
+                DWORD sz = sizeof(app);
+                if (::RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"Application",
+                                   RRF_RT_REG_SZ, nullptr, app, &sz) == ERROR_SUCCESS) {
+                    path += L" ";
+                    path += app;
+                }
+            }
+
+            std::wstring hay = ToLower(name + L" " + disp + L" " + path);
+            bool hit = hay.find(L"audiocontrol")   != std::wstring::npos ||
+                       hay.find(L"audio client")   != std::wstring::npos ||
+                       hay.find(L"audiovolume")    != std::wstring::npos ||
+                       hay.find(L"student_service")!= std::wstring::npos ||
+                       hay.find(L"ac_client")      != std::wstring::npos ||
+                       (hay.find(L"python")        != std::wstring::npos &&
+                        hay.find(L"appdata")        != std::wstring::npos);
+            if (!hit) continue;
+
+            ++found;
+            bool running = items[i].ServiceStatusProcess.dwCurrentState == SERVICE_RUNNING;
+            Doc(L"    %s  [%s]  %s\n", name.c_str(), disp.c_str(),
+                         running ? L"正在运行" : L"已停止");
+            if (!path.empty()) Doc(L"        %s\n", path.c_str());
+            if (running) {
+                Doc(L"        !! 它会和本客户端同时写音量，先停掉并删除这个服务\n");
+            }
+        }
+        ::CloseServiceHandle(scm);
+
+        if (found == 0) Doc(L"    没有发现音量控制相关的服务\n");
+    }
+
+    int RunDoctor(bool noPause) {
+        EnsureConsole();
+        ::SetConsoleOutputCP(CP_UTF8);
+        ::SetConsoleTitleW(L"Audio Endpoint Host - Diagnostics");
+
+        ac::AppConfig cfg;
+        ac::LoadConfig(cfg);
+
+        Doc(L"================ 客户端体检 ================\n\n");
+
+        Doc(L"[1] 配置\n");
+        Doc(L"    教师机      = %hs : %d\n", cfg.host.c_str(), cfg.port);
+        Doc(L"    客户端名称  = %hs\n", cfg.name.c_str());
+        Doc(L"    拦音量键 / 守护 / 策略持久化 = %s / %s / %s\n",
+                     cfg.blockKeys ? L"开" : L"关", cfg.guard ? L"开" : L"关",
+                     cfg.persistPolicy ? L"开" : L"关");
+        Doc(L"\n");
+
+        Doc(L"[2] 播放设备（重点：默认设备才是被控制的那个）\n");
+        DumpEndpoints();
+        Doc(L"\n");
+
+        Doc(L"[3] 进程与开机自启\n");
+        DumpProcesses();
+        DumpServices();
+        Doc(L"\n");
+
+        Doc(L"[4] 本地策略文件 ac_policy.dat\n");
+        {
+            std::string text;
+            if (ac::ReadTextFile(ac::ExeDir() + L"ac_policy.dat", text) && !text.empty()) {
+                int n = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+                if (n > 0) {
+                    std::wstring w(static_cast<size_t>(n), L'\0');
+                    ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &w[0], n);
+                    w.resize(static_cast<size_t>(n - 1));
+                    Doc(L"    %s\n", w.c_str());
+                }
+            } else {
+                Doc(L"    不存在（还没下过锁定策略，或 persist_policy=0）\n");
+            }
+        }
+        Doc(L"\n");
+
+        Doc(L"[5] 日志\n");
+        Doc(L"    %s\n", (ac::LogDir() + L"AudioEndpointHost.log").c_str());
+        Doc(L"\n");
+        Doc(L"如果 [2] 里“默认设备”的音量一直被别的程序改回去，\n");
+        Doc(L"请在教师端关闭极域 / 厂商音效面板的“音量管控”，或把本客户端加进白名单。\n\n");
+
+        // 落盘一份，方便直接发出去排查
+        {
+            int n = ::WideCharToMultiByte(CP_UTF8, 0, g_doc.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (n > 0) {
+                std::string utf8(static_cast<size_t>(n), '\0');
+                ::WideCharToMultiByte(CP_UTF8, 0, g_doc.c_str(), -1, &utf8[0], n, nullptr, nullptr);
+                utf8.resize(static_cast<size_t>(n - 1));
+                std::wstring path = ac::LogDir() + L"doctor.txt";
+                if (ac::WriteTextFile(path, utf8)) {
+                    Doc(L"体检结果已保存: %s\n", path.c_str());
+                }
+            }
+        }
+
+        if (!noPause) {
+            std::wprintf(L"按回车键退出...\n");
+            while (!_kbhit()) ::Sleep(100);
+            while (_kbhit()) _getch();
+        }
+        return 0;
+    }
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR lpCmdLine, int) {
+    std::wstring args = lpCmdLine ? lpCmdLine : L"";
+    ::SetUnhandledExceptionFilter(&CrashFilter);
+
+    try {
+        if (HasArg(args, L"--guard")) return RunGuardMode(args);
+        if (HasArg(args, L"--ensure")) return RunEnsureMode();
+        if (HasArg(args, L"--doctor")) return RunDoctor(HasArg(args, L"--no-pause"));
+
+        if (HasArg(args, L"--install")) {
+            EnsureConsole();
+            std::wprintf(L"安装客户端服务...\n");
+            int rc = ac::InstallService();
+            std::wprintf(L"按回车键关闭...\n");
+            while (!_kbhit()) ::Sleep(100);
+            while (_kbhit()) _getch();
+            return rc;
+        }
+        if (HasArg(args, L"--uninstall")) {
+            EnsureConsole();
+            std::wprintf(L"卸载客户端服务...\n");
+            int rc = ac::UninstallService();
+            std::wprintf(L"按回车键关闭...\n");
+            while (!_kbhit()) ::Sleep(100);
+            while (_kbhit()) _getch();
+            return rc;
+        }
+        // 会接管音频的模式（托盘 / 服务 / 调试）共用同一个互斥体。
+        // 否则"托盘一个 + 调试一个 + 旧版 Python 客户端一个"会同时写同一个音频端点，
+        // 各自把音量拉回自己的目标值，表现就是音量在 0% 和 55% 之间一直跳。
+        const bool wantService = HasArg(args, L"--service");
+        const bool wantConsole = HasArg(args, L"--console");
+        HANDLE audioOwner = ::CreateMutexW(nullptr, TRUE, L"Local\\AudioClientAudioOwner");
+        if (audioOwner && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+            ::CloseHandle(audioOwner);
+            audioOwner = nullptr;
+            ac::LogInit(ac::LogDir(), ac::LogLevel::Info);
+            ac::LogWarn("已有另一个客户端实例在控制本机音量，本次启动直接退出（%s 模式）",
+                        wantService ? "服务" : (wantConsole ? "控制台" : "托盘"));
+            if (!wantService) {
+                ::MessageBoxW(nullptr,
+                              L"An audio endpoint host is already running.\n\n"
+                              L"Run uninstall_autostart.bat first if you need to switch modes.",
+                              L"Audio Endpoint Host", MB_ICONINFORMATION | MB_OK);
+            }
+            return 0;
+        }
+
+        if (HasArg(args, L"--service")) return ac::RunService();
+        if (HasArg(args, L"--console")) return RunConsole();
+
+        return RunTray(hinst);
+    } catch (const std::exception& e) {
+        wchar_t path[MAX_PATH] = { 0 };
+        ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring p = path;
+        p = p.substr(0, p.find_last_of(L"\\/") + 1) + L"logs\\crash.txt";
+        FILE* f = nullptr;
+        _wfopen_s(&f, p.c_str(), L"a");
+        if (f) {
+            std::fprintf(f, "uncaught exception: %s\n", e.what());
+            std::fclose(f);
+        }
+        ::MessageBoxW(nullptr, L"程序遇到未处理的异常，详情见 logs\\crash.txt", L"Audio Endpoint Host", MB_ICONERROR);
+        return 2;
+    } catch (...) {
+        return 3;
+    }
+}

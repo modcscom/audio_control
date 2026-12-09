@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机房音量控制台</title>
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-dashboard" viewBox="0 0 24 24"><path d="M3 13h8V3H3v10Zm0 8h8v-6H3v6Zm10 0h8V11h-8v10Zm0-18v6h8V3h-8Z"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-6v2h3v2H7v-2h3v-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 2v9h16V6H4Z"/></symbol>
+  <symbol id="i-logs" viewBox="0 0 24 24"><path d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm2 4v2h12V7H6Zm0 4v2h12v-2H6Zm0 4v2h8v-2H6Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm9.4 4a7.6 7.6 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.9 7.9 0 0 0-2-1.2L16.5 3h-4l-.4 2.6c-.7.3-1.4.7-2 1.2l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h4l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9H4Zm12.5-.5a5 5 0 0 1 0 7 .98.98 0 1 1-1.4-1.4 3 3 0 0 0 0-4.2 1 1 0 0 1 1.4-1.4Zm2.8-3a9 9 0 0 1 0 12.9 1 1 0 1 1-1.4-1.4 7 7 0 0 0 0-10.1 1 1 0 0 1 1.4-1.4Z"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9H4Zm11.6 1.1 2.1 2.1 2.1-2.1 1.4 1.4L19.1 13.6l2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4Z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5v2h1a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5Zm3 7V7a3 3 0 0 0-6 0v2h6Z"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5h-2a3 3 0 0 0-6 0v2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10 4a6 6 0 1 0 3.7 10.7l4.3 4.3 1.4-1.4-4.3-4.3A6 6 0 0 0 10 4Zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7Z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4L11 12.2V3ZM4 19h16v2H4v-2Z"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 6a6 6 0 1 1 0 12 6 6 0 0 1 0-12Zm0-4h1v3h-1V2Zm0 17h1v3h-1v-3ZM2 11h3v2H2v-2Zm17 0h3v2h-3v-2ZM4.2 5.6l1.4-1.4L7.7 6.3 6.3 7.7 4.2 5.6Zm12.1 12.1 1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1ZM4.2 18.4l2.1-2.1 1.4 1.4-2.1 2.1-1.4-1.4ZM16.3 6.3l2.1-2.1 1.4 1.4-2.1 2.1-1.4-1.4Z"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2Zm0-6.4c1.8 0 3.4.6 4.7 1.7l-1.4 1.4a5.4 5.4 0 0 0-6.6 0L7.3 15.3a7.4 7.4 0 0 1 4.7-1.7Zm0-4.8c3.2 0 6.1 1.2 8.3 3.1l-1.4 1.4A10.2 10.2 0 0 0 12 10.8c-2.6 0-5 1-6.9 2.5L3.7 11.9A12.2 12.2 0 0 1 12 8.8Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M9.6 16.2 5.4 12l-1.4 1.4 5.6 5.6L20.4 7.8 19 6.4 9.6 16.2Z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M9 3h6l1 1h4v2H4V4h4l1-1Zm-3 5h12l-1 13H7L6 8Zm3 2v9h2V10H9Zm4 0v9h2V10h-2Z"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6-1.4-1.4L12.2 12 7.6 7.4 9 6Z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm1 15v-6h-2v6h2Zm0-8V7h-2v2h2Z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.4 0-8 2.2-8 5v3h16v-3c0-2.8-3.6-5-8-5Z"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5v-2H5V5h5V3Zm5.6 4.6L14.2 9l2 2H9v2h7.2l-2 2 1.4 1.4L20 12l-4.4-4.4Z"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" width="20" height="20"><use href="#i-volume"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">音量控制台</div>
+        <div class="brand-sub">Classroom Volume</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <div class="nav-label">监控</div>
+      <button class="nav-item active" data-view="dashboard">
+        <svg class="nav-icon" viewBox="0 0 24 24"><use href="#i-dashboard"/></svg>
+        <span>监控台</span>
+        <span class="nav-badge" id="nav-online">0</span>
+      </button>
+      <button class="nav-item" data-view="machines">
+        <svg class="nav-icon" viewBox="0 0 24 24"><use href="#i-monitor"/></svg>
+        <span>机器列表</span>
+      </button>
+      <button class="nav-item" data-view="logs">
+        <svg class="nav-icon" viewBox="0 0 24 24"><use href="#i-logs"/></svg>
+        <span>运行日志</span>
+        <span class="nav-dot" id="nav-log-dot" hidden></span>
+      </button>
+      <div class="nav-label">管理</div>
+      <button class="nav-item" data-view="settings">
+        <svg class="nav-icon" viewBox="0 0 24 24"><use href="#i-settings"/></svg>
+        <span>系统设置</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="server-card">
+        <div class="server-head">
+          <span class="pulse"></span>
+          <span>服务运行中</span>
+        </div>
+        <div class="kv"><span>客户端端口</span><b id="srv-client-port">8888</b></div>
+        <div class="kv"><span>控制台端口</span><b id="srv-web-port">8080</b></div>
+        <div class="kv"><span>运行时长</span><b id="srv-uptime">--</b></div>
+      </div>
+      <div class="version">v2.0.0 · 局域网部署</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="page-title">监控台</h1>
+        <p id="page-sub">实时查看并控制机房所有学生机音量</p>
+      </div>
+      <div class="topbar-actions">
+        <div class="user-chip" id="user-chip" title="当前登录账号">
+          <span class="avatar"><svg viewBox="0 0 24 24"><use href="#i-user"/></svg></span>
+          <span id="user-name">admin</span>
+        </div>
+        <button class="pwd-badge" id="pwd-badge" hidden title="仍在使用初始密码，点击立即修改">
+          默认密码
+        </button>
+        <div class="live-pill" id="live-pill">
+          <span class="dot"></span><span id="live-text">正在连接…</span>
+        </div>
+        <button class="icon-btn" id="btn-theme" title="切换主题">
+          <svg viewBox="0 0 24 24"><use href="#i-moon"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-logout" title="退出登录">
+          <svg viewBox="0 0 24 24"><use href="#i-logout"/></svg>
+        </button>
+        <button class="btn ghost" id="btn-refresh" title="刷新状态">
+          <svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg><span>刷新</span>
+        </button>
+        <button class="btn danger-ghost" id="btn-mute-all">
+          <svg viewBox="0 0 24 24"><use href="#i-mute"/></svg><span>全部静音</span>
+        </button>
+        <button class="btn primary" id="btn-unmute-all">
+          <svg viewBox="0 0 24 24"><use href="#i-volume"/></svg><span>全部恢复</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- 监控台 -->
+      <section class="view active" id="view-dashboard">
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="stat-icon blue"><svg viewBox="0 0 24 24"><use href="#i-monitor"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">在线机器</div>
+              <div class="stat-value"><span id="stat-online">0</span><em>台</em></div>
+              <div class="stat-sub" id="stat-online-sub">等待学生机接入</div>
+            </div>
+            <div class="stat-ring"><span id="stat-online-pct">0%</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon orange"><svg viewBox="0 0 24 24"><use href="#i-mute"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">已静音</div>
+              <div class="stat-value"><span id="stat-muted">0</span><em>台</em></div>
+              <div class="stat-sub" id="stat-muted-sub">课堂状态良好</div>
+            </div>
+            <div class="stat-bar"><i id="stat-muted-bar" style="width:0%"></i></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon green"><svg viewBox="0 0 24 24"><use href="#i-lock"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">音量已锁定</div>
+              <div class="stat-value"><span id="stat-locked">0</span><em>台</em></div>
+              <div class="stat-sub" id="stat-locked-sub">学生无法自行调节</div>
+            </div>
+            <div class="stat-bar"><i id="stat-locked-bar" style="width:0%"></i></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-icon purple"><svg viewBox="0 0 24 24"><use href="#i-volume"/></svg></div>
+            <div class="stat-body">
+              <div class="stat-label">平均音量</div>
+              <div class="stat-value"><span id="stat-avg">0</span><em>%</em></div>
+              <div class="stat-sub" id="stat-avg-sub">未静音机器均值</div>
+            </div>
+            <div class="stat-bar"><i id="stat-avg-bar" style="width:0%"></i></div>
+          </div>
+        </div>
+
+        <div class="panel global-panel">
+          <div class="global-left">
+            <div class="panel-title">
+              <svg viewBox="0 0 24 24" class="mini-icon"><use href="#i-volume"/></svg>
+              全局音量
+            </div>
+            <div class="slider-row">
+              <input type="range" id="global-volume" min="0" max="100" value="50" step="1" class="range lg">
+              <span class="value-pill" id="global-volume-label">50%</span>
+            </div>
+            <p class="hint">调整后点击右侧按钮下发到全部在线机器，并锁定音量。</p>
+          </div>
+          <div class="global-actions">
+            <button class="btn primary" id="btn-apply-all">应用到全部机器</button>
+            <button class="btn ghost" id="btn-lock-all">锁定全部</button>
+            <button class="btn ghost" id="btn-unlock-all">解除锁定</button>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <div>
+            <h2>在线机器</h2>
+            <p class="section-sub" id="machine-sub">共 0 台</p>
+          </div>
+          <div class="section-tools">
+            <div class="search">
+              <svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
+              <input type="search" id="search-dash" placeholder="搜索机器名 / IP" autocomplete="off">
+            </div>
+            <button class="btn ghost sm" data-goto="machines">列表视图</button>
+          </div>
+        </div>
+
+        <div class="cards" id="card-grid"></div>
+
+        <div class="empty" id="empty-dash" hidden>
+          <svg viewBox="0 0 160 120" class="empty-art">
+            <rect x="18" y="24" width="58" height="42" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="84" y="24" width="58" height="42" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="51" y="74" width="58" height="42" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M47 45h10M95 45h10M80 66v8" stroke="currentColor" stroke-width="2" stroke-dasharray="4 4"/>
+          </svg>
+          <h3>还没有学生机接入</h3>
+          <p>在学生机上运行 <code>install_autostart.bat</code>（托盘 + 守护，推荐），并确认 <code>ac_client.ini</code> 中的 <code>host</code> 为本机 IP。</p>
+        </div>
+      </section>
+
+      <!-- 机器列表 -->
+      <section class="view" id="view-machines">
+        <div class="panel">
+          <div class="table-toolbar">
+            <div class="search">
+              <svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
+              <input type="search" id="search-machines" placeholder="搜索机器名 / IP / 用户名" autocomplete="off">
+            </div>
+            <div class="chips" id="filter-chips">
+              <button class="chip active" data-filter="all">全部</button>
+              <button class="chip" data-filter="normal">正常</button>
+              <button class="chip" data-filter="muted">静音中</button>
+              <button class="chip" data-filter="locked">已锁定</button>
+            </div>
+            <div class="spacer"></div>
+            <button class="btn ghost sm" id="btn-export">
+              <svg viewBox="0 0 24 24"><use href="#i-download"/></svg><span>导出 CSV</span>
+            </button>
+          </div>
+
+          <div class="batch-bar" id="batch-bar" hidden>
+            <span>已选择 <b id="batch-count">0</b> 台机器</span>
+            <div class="batch-actions">
+              <button class="btn sm danger-ghost" data-batch="mute">静音</button>
+              <button class="btn sm ghost" data-batch="unmute">取消静音</button>
+              <button class="btn sm ghost" data-batch="lock">锁定</button>
+              <button class="btn sm ghost" data-batch="unlock">解锁</button>
+              <button class="btn sm primary" data-batch="volume">设置音量</button>
+              <button class="btn sm text" id="btn-clear-selection">取消选择</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th class="col-check"><label class="checkbox"><input type="checkbox" id="check-all"><i></i></label></th>
+                  <th class="sortable" data-sort="name">机器名称</th>
+                  <th class="sortable" data-sort="ip">IP 地址</th>
+                  <th class="sortable" data-sort="volume">音量</th>
+                  <th>状态</th>
+                  <th>系统 / 用户</th>
+                  <th class="sortable" data-sort="last_seen">最后心跳</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="table-body"></tbody>
+            </table>
+            <div class="empty sm" id="empty-table" hidden>
+              <h3>暂无匹配的机器</h3>
+              <p>尝试修改搜索条件或筛选状态。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 运行日志 -->
+      <section class="view" id="view-logs">
+        <div class="panel">
+          <div class="table-toolbar">
+            <div class="chips" id="log-chips">
+              <button class="chip active" data-level="all">全部</button>
+              <button class="chip" data-level="info">信息</button>
+              <button class="chip" data-level="warn">警告</button>
+              <button class="chip" data-level="error">错误</button>
+            </div>
+            <div class="spacer"></div>
+            <label class="switch-label"><input type="checkbox" id="log-autoscroll" checked><span>自动滚动</span></label>
+            <button class="btn ghost sm" id="btn-clear-logs">
+              <svg viewBox="0 0 24 24"><use href="#i-trash"/></svg><span>清空</span>
+            </button>
+          </div>
+          <div class="log-list" id="log-list"></div>
+          <div class="empty sm" id="empty-logs" hidden>
+            <h3>暂无日志</h3>
+            <p>客户端连接、指令下发等事件会实时显示在这里。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 系统设置 -->
+      <section class="view" id="view-settings">
+        <div class="settings-grid">
+          <div class="panel">
+            <div class="panel-title">默认策略</div>
+            <p class="panel-desc">策略会在新机器上线时自动下发，保证重装系统后仍保持课堂纪律。</p>
+
+            <div class="field">
+              <div class="field-head">
+                <label>默认音量</label>
+                <span class="value-pill" id="set-default-volume-label">50%</span>
+              </div>
+              <input type="range" id="set-default-volume" class="range" min="0" max="100" step="1" value="50">
+            </div>
+
+            <div class="field row">
+              <div>
+                <label>新机器上线自动同步</label>
+                <p class="field-hint">下发当前的音量 / 静音 / 锁定状态</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-auto-sync" checked><i></i></label>
+            </div>
+
+            <div class="field row">
+              <div>
+                <label>锁定时拦截音量键</label>
+                <p class="field-hint">客户端层面屏蔽键盘与系统音量键</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-block-keys" checked><i></i></label>
+            </div>
+
+            <div class="field row">
+              <div>
+                <label>操作二次确认</label>
+                <p class="field-hint">全部静音等批量操作前弹出确认框</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-confirm" checked><i></i></label>
+            </div>
+
+            <div class="form-actions">
+              <button class="btn primary" id="btn-save-settings">保存并下发</button>
+              <button class="btn ghost" id="btn-reset-settings">恢复默认</button>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="panel">
+              <div class="panel-title">账户安全</div>
+              <p class="panel-desc">控制台的所有操作都需要登录，请使用足够复杂的密码。</p>
+
+              <div class="pwd-warn" id="pwd-warn">
+                <svg viewBox="0 0 24 24"><use href="#i-info"/></svg>
+                <span>当前仍在使用初始密码 <code>admin123</code>，任何能访问本机的人都能打开控制台，请立即修改。</span>
+              </div>
+
+              <div class="field">
+                <label>原密码</label>
+                <input type="password" class="text-input" id="pwd-old" autocomplete="current-password">
+              </div>
+              <div class="field">
+                <label>新密码（至少 6 位）</label>
+                <input type="password" class="text-input" id="pwd-new" autocomplete="new-password">
+              </div>
+              <div class="field">
+                <label>确认新密码</label>
+                <input type="password" class="text-input" id="pwd-confirm" autocomplete="new-password">
+              </div>
+
+              <div class="form-actions">
+                <button class="btn primary" id="btn-save-password">修改密码</button>
+                <button class="btn ghost" id="btn-logout-2">退出登录</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">系统信息</div>
+              <div class="info-list">
+                <div class="info-row"><span>服务版本</span><b id="info-version">v2.0.0</b></div>
+                <div class="info-row"><span>本机地址</span><b id="info-address">--</b></div>
+                <div class="info-row"><span>客户端端口</span><b id="info-client-port">8888</b></div>
+                <div class="info-row"><span>控制台端口</span><b id="info-web-port">8080</b></div>
+                <div class="info-row"><span>已运行</span><b id="info-uptime">--</b></div>
+                <div class="info-row"><span>当前在线</span><b id="info-online">0</b></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">部署提示</div>
+              <ol class="tips">
+                <li>教师机固定内网 IP，例如 <code>192.168.1.10</code>。</li>
+                <li>客户端 <code>ac_client.ini</code> 的 <code>host</code> 填写该 IP。</li>
+                <li>学生机上运行 <code>install_autostart.bat</code>，托盘常驻并带守护进程。</li>
+                <li>防火墙放行 TCP <b>8888</b>（客户端）与 <b>8080</b>（控制台）。</li>
+                <li>控制台关闭浏览器不影响控制；静音与锁定保存在学生机本地，断网也生效。</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<div class="modal-root" id="modal-root" hidden>
+  <div class="modal-backdrop"></div>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3 id="modal-title">提示</h3>
+      <button class="icon-btn" id="modal-close">×</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+
+<script src="/assets/app.js"></script>
+</body>
+</html>

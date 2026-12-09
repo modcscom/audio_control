@@ -1,0 +1,7 @@
+{
+    "server_host": "10.35.138.2",
+    "server_port": 8888,
+    "auto_start": true,
+    "reconnect_delay": 5,
+    "max_reconnect_delay": 60
+}

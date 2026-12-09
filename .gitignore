@@ -1,0 +1,29 @@
+# ---- 编译产物 ----
+client_cpp/build/
+client_cpp/*.sln.docstates
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+.vs/
+
+# ---- 运行产物（学生机/教师机本地生成，不入库）----
+client_cpp/dist/logs/
+client_cpp/dist/ac_policy.dat
+client_cpp/dist/*.log
+console/settings.json
+console/console.log
+console/selftest_out.txt
+logs/
+
+# ---- 测试临时 ----
+build/shots/
+build/tmp*/
+build/*.log
+client_cpp/*.log
+__pycache__/
+*.pyc
+
+# ---- 本机会话数据 ----
+.workbuddy/

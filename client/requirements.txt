@@ -1,0 +1,3 @@
+pycaw>=20230407
+comtypes>=1.1.14
+psutil>=5.9.0

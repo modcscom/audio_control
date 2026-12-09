@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 机房音量控制台</title>
+<style>
+  :root {
+    --bg: #eef2fa;
+    --surface: #ffffff;
+    --surface-2: #f7f9fd;
+    --border: #e4e9f2;
+    --border-strong: #cfd8e8;
+    --text: #0f172a;
+    --text-2: #5b667a;
+    --text-3: #94a0b4;
+    --brand: #2563eb;
+    --brand-2: #4f7cf7;
+    --danger: #e0453f;
+    --danger-soft: #fdecea;
+    --shadow-lg: 0 24px 60px -24px rgba(15, 23, 42, .35);
+    --font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+  }
+  html[data-theme="dark"] {
+    --bg: #070d18;
+    --surface: #111a2b;
+    --surface-2: #162133;
+    --border: #22304a;
+    --border-strong: #2c3d5c;
+    --text: #e8eefa;
+    --text-2: #9aa9c2;
+    --text-3: #6c7b96;
+    --brand: #5b8cff;
+    --brand-2: #7aa2ff;
+    --danger: #ff6b63;
+    --danger-soft: #33191a;
+    --shadow-lg: 0 26px 64px -26px rgba(0, 0, 0, .8);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    -webkit-font-smoothing: antialiased;
+    position: relative;
+    overflow: hidden;
+  }
+  body::before, body::after {
+    content: "";
+    position: fixed;
+    border-radius: 50%;
+    filter: blur(70px);
+    opacity: .45;
+    pointer-events: none;
+  }
+  body::before {
+    width: 560px; height: 560px; left: -180px; top: -220px;
+    background: radial-gradient(circle, #7aa2ff 0%, transparent 65%);
+  }
+  body::after {
+    width: 620px; height: 620px; right: -220px; bottom: -260px;
+    background: radial-gradient(circle, #6ee7c7 0%, transparent 65%);
+    opacity: .32;
+  }
+
+  .panel {
+    position: relative;
+    width: 100%;
+    max-width: 396px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: var(--shadow-lg);
+    padding: 34px 32px 26px;
+    animation: rise .34s cubic-bezier(.2,.8,.2,1);
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  .mark {
+    width: 42px; height: 42px; border-radius: 12px;
+    background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
+    display: grid; place-items: center;
+    box-shadow: 0 8px 20px -8px rgba(37, 99, 235, .8);
+  }
+  .mark svg { width: 22px; height: 22px; fill: #fff; }
+  .brand h1 { font-size: 16.5px; margin: 0; font-weight: 680; letter-spacing: .2px; }
+  .brand p { margin: 2px 0 0; font-size: 12px; color: var(--text-3); }
+
+  label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-2); margin-bottom: 6px; }
+  .field { margin-bottom: 15px; }
+  .control {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  input[type=text], input[type=password] {
+    width: 100%;
+    height: 42px;
+    padding: 0 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color .16s, box-shadow .16s, background .16s;
+  }
+  input[type=password] { padding-right: 44px; letter-spacing: 1px; }
+  input:focus {
+    border-color: var(--brand);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, .14);
+  }
+  .peek {
+    position: absolute; right: 6px;
+    width: 32px; height: 32px;
+    border: 0; background: transparent; cursor: pointer;
+    color: var(--text-3); border-radius: 8px;
+    display: grid; place-items: center;
+  }
+  .peek:hover { background: var(--surface-2); color: var(--text-2); }
+  .peek svg { width: 17px; height: 17px; fill: currentColor; }
+
+  .err {
+    display: none;
+    align-items: center;
+    gap: 7px;
+    margin: -3px 0 12px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12.5px;
+    line-height: 1.35;
+  }
+  .err.show { display: flex; }
+  .err svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
+
+  .submit {
+    width: 100%;
+    height: 44px;
+    margin-top: 6px;
+    border: 0;
+    border-radius: 10px;
+    background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
+    color: #fff;
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 620;
+    letter-spacing: 2px;
+    cursor: pointer;
+    box-shadow: 0 10px 24px -12px rgba(37, 99, 235, .95);
+    transition: transform .12s, box-shadow .2s, opacity .2s;
+  }
+  .submit:hover { transform: translateY(-1px); box-shadow: 0 14px 28px -12px rgba(37, 99, 235, .95); }
+  .submit:active { transform: translateY(0); }
+  .submit:disabled { opacity: .6; cursor: default; transform: none; }
+
+  .foot {
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--text-3);
+  }
+  .shake { animation: shake .34s; }
+  @keyframes shake {
+    0%,100% { transform: none; }
+    20% { transform: translateX(-6px); }
+    45% { transform: translateX(5px); }
+    70% { transform: translateX(-3px); }
+  }
+</style>
+</head>
+<body>
+<form class="panel" id="form" autocomplete="on">
+  <div class="brand">
+    <div class="mark">
+      <svg viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.4v13.2L7.2 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Zm11.4-1.9a1 1 0 0 1 1.4 0 6.2 6.2 0 0 1 0 8.8 1 1 0 1 1-1.4-1.4 4.2 4.2 0 0 0 0-6 1 1 0 0 1 0-1.4Zm2.8-2.8a1 1 0 0 1 1.4 0 10.2 10.2 0 0 1 0 14.4 1 1 0 1 1-1.4-1.4 8.2 8.2 0 0 0 0-11.6 1 1 0 0 1 0-1.4Z"/></svg>
+    </div>
+    <div>
+      <h1>机房音量控制台</h1>
+      <p>教师端管理控制台 · 需要登录</p>
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="user">管理员账号</label>
+    <div class="control">
+      <input type="text" id="user" name="user" value="admin" autocomplete="username" spellcheck="false">
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="password">密码</label>
+    <div class="control">
+      <input type="password" id="password" name="password" autocomplete="current-password" autofocus>
+      <button class="peek" type="button" id="peek" title="显示密码">
+        <svg viewBox="0 0 24 24"><path d="M12 5c5 0 9.3 3.1 11 7-1.7 3.9-6 7-11 7S2.7 15.9 1 12c1.7-3.9 6-7 11-7Zm0 2C8.3 7 5 9.2 3.3 12 5 14.8 8.3 17 12 17s7-2.2 8.7-5C19 9.2 15.7 7 12 7Zm0 1.6a3.4 3.4 0 1 1 0 6.8 3.4 3.4 0 0 1 0-6.8Z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="err" id="err"><svg viewBox="0 0 24 24"><path d="M12 2 1 21h22L12 2Zm0 5.5 1 8h-2l1-8Zm0 10.2a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4Z"/></svg><span id="err-text"></span></div>
+
+  <button class="submit" type="submit" id="submit">登 录</button>
+
+  <div class="foot">
+    <span>局域网内部署</span>
+    <span id="ver">v2.1.0</span>
+  </div>
+</form>
+
+<script>
+(function () {
+  var form = document.getElementById("form");
+  var errBox = document.getElementById("err");
+  var errText = document.getElementById("err-text");
+  var btn = document.getElementById("submit");
+  var pwd = document.getElementById("password");
+  var peek = document.getElementById("peek");
+
+  try {
+    var t = localStorage.getItem("ac.theme");
+    if (t) document.documentElement.dataset.theme = t;
+    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)
+      document.documentElement.dataset.theme = "dark";
+  } catch (e) {}
+
+  peek.addEventListener("click", function () {
+    pwd.type = pwd.type === "password" ? "text" : "password";
+    pwd.focus();
+  });
+
+  function fail(msg) {
+    errText.textContent = msg;
+    errBox.classList.add("show");
+    form.classList.add("shake");
+    setTimeout(function () { form.classList.remove("shake"); }, 360);
+  }
+
+  form.addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    errBox.classList.remove("show");
+    if (!pwd.value) { fail("请输入密码"); pwd.focus(); return; }
+    btn.disabled = true;
+    btn.textContent = "登录中…";
+    try {
+      var res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          user: document.getElementById("user").value.trim(),
+          password: pwd.value
+        })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (res.ok && data.ok) {
+        var next = new URLSearchParams(location.search).get("next") || "/";
+        if (next.charAt(0) !== "/") next = "/";
+        location.replace(next);
+        return;
+      }
+      fail(data.message || (res.status === 429 ? "尝试过于频繁，请稍后再试" : "账号或密码不正确"));
+    } catch (e) {
+      fail("无法连接控制台服务，请确认服务已启动");
+    }
+    btn.disabled = false;
+    btn.textContent = "登 录";
+    pwd.select();
+  });
+
+  fetch("/api/version").then(function (r) { return r.json(); }).then(function (d) {
+    if (d && d.version) document.getElementById("ver").textContent = "v" + d.version;
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>
