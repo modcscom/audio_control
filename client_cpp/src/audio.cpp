@@ -32,6 +32,7 @@ ULONG AudioController::Release() {
 
 HRESULT AudioController::OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) {
     // 在 Core Audio 的线程池线程里被调用：只置个标志，绝不在这里写设备。
+    notifyTick_.store(::GetTickCount64());
     dirty_.store(true);
     return S_OK;
 }
@@ -111,7 +112,12 @@ bool AudioController::Acquire() {
     // 订阅音量/静音变化通知：学生一拖滑块就能立刻被感知，不必等下一次轮询。
     HRESULT reg = endpoint_->RegisterControlChangeNotify(this);
     if (FAILED(reg)) {
-        LogWarn("订阅音量变化通知失败 0x%08x，改用轮询（反应稍慢）", static_cast<unsigned>(reg));
+        registered_.store(false);
+        LogWarn("订阅音量变化通知失败 0x%08x，改用轮询（反应会慢到几百毫秒）",
+                static_cast<unsigned>(reg));
+    } else {
+        registered_.store(true);
+        LogInfo("已订阅音量变化通知（事件驱动，反应约 20ms）");
     }
     return true;
 }
@@ -123,6 +129,7 @@ void AudioController::ReleaseEndpoint() {
         endpoint_->Release();
         endpoint_ = nullptr;
     }
+    registered_.store(false);
     dirty_.store(false);
 }
 

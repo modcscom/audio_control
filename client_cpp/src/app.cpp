@@ -19,7 +19,7 @@
 namespace ac {
 
 namespace {
-    const char* kVersion = "2.3.0";
+    const char* kVersion = "2.3.1";
 
     std::string WideToUtf8(const std::wstring& w) {
         if (w.empty()) return "";
@@ -99,6 +99,19 @@ bool App::Start(const AppConfig& cfg, bool interactive, bool guard) {
     LogInfo("客户端启动 v%s | 服务器 %s:%d | 名称 %s | %s%s",
             kVersion, cfg_.host.c_str(), cfg_.port, cfg_.name.c_str(),
             interactive ? "交互模式" : "服务模式", guard ? " + 守护" : "");
+
+    // Session 0 是服务会话：Core Audio 的端点变化通知在那里通常收不到，
+    // 也拦不住音量键。提前说清楚，免得后面拿"反应慢"当 bug 查。
+    {
+        DWORD sid = 0;
+        if (::ProcessIdToSessionId(::GetCurrentProcessId(), &sid)) {
+            LogInfo("运行会话: Session %lu", static_cast<unsigned long>(sid));
+            if (sid == 0) {
+                LogWarn("当前运行在 Session 0（服务模式）：可能收不到音量变化通知，"
+                        "反应会退化为轮询；也无法拦截音量键。学生机请用托盘模式 install_autostart.bat");
+            }
+        }
+    }
 
     // 1) 读取设备当前状态，作为未锁定时的初始值
     float devVol = cfg.defaultVolume;

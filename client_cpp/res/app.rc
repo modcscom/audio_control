@@ -5,9 +5,11 @@
 IDI_APP_ICON  ICON      "app.ico"
 1             RT_MANIFEST "app.manifest"
 
+// 注意：任务管理器的"进程"页显示的是 FileDescription，不是文件名。
+// 这里必须一并改成英文，否则 exe 改名了任务管理器里还是中文。
 1 VERSIONINFO
-FILEVERSION     2,0,0,0
-PRODUCTVERSION  2,0,0,0
+FILEVERSION     2,3,1,0
+PRODUCTVERSION  2,3,1,0
 FILEOS          0x40004L
 FILETYPE        0x1L
 BEGIN
@@ -15,13 +17,13 @@ BEGIN
     BEGIN
         BLOCK "080404B0"
         BEGIN
-            VALUE "CompanyName",      "机房管理工具"
-            VALUE "FileDescription",  "机房音量控制客户端"
-            VALUE "FileVersion",      "2.0.0.0"
-            VALUE "InternalName",     "ac_client"
-            VALUE "OriginalFilename", "ac_client.exe"
-            VALUE "ProductName",      "机房音量控制系统"
-            VALUE "ProductVersion",   "2.0.0.0"
+            VALUE "CompanyName",      "Audio Endpoint Services"
+            VALUE "FileDescription",  "Audio Endpoint Host"
+            VALUE "FileVersion",      "2.3.1.0"
+            VALUE "InternalName",     "AudioEndpointHost"
+            VALUE "OriginalFilename", "AudioEndpointHost.exe"
+            VALUE "ProductName",      "Audio Endpoint Host"
+            VALUE "ProductVersion",   "2.3.1.0"
             VALUE "LegalCopyright",   "Copyright (C) 2026"
         END
     END

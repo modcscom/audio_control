@@ -19,14 +19,15 @@ namespace {
     constexpr float kSilentEpsilon = 0.004f;
 
     // 每次写入后等待驱动稳定的时间。
-    // 有了变化通知做兜底，这里不必再等那么久——等太久会把"学生拖完滑块到被打回"的时间拉长。
-    constexpr int kSettleMs = 200;
+    // 有了变化通知 + "同一个值只纠正一次"的保护，这里不必等太久——
+    // 等久了会把"学生拖完滑块到被打回"的时间拉长。
+    constexpr int kSettleMs = 150;
 
-    // 锁定期间的巡检间隔
-    constexpr int kLockedIntervalMs = 220;
+    // 锁定期间的巡检间隔（没有变化通知时这就是反应时间）
+    constexpr int kLockedIntervalMs = 150;
     constexpr int kFreeIntervalMs   = 600;
-    // 静音已生效时的巡检间隔：只读（以及必要时纠正音量），不必高频
-    constexpr int kMutedIdleMs      = 300;
+    // 静音已生效时的巡检间隔
+    constexpr int kMutedIdleMs      = 120;
 
     int VolumeToPercent(float v) { return static_cast<int>(v * 100.0f + 0.5f); }
 }
@@ -124,6 +125,17 @@ void VolumeLock::Loop() {
         return true;
     };
 
+    // 诊断：这次纠正是"被变化通知唤醒"还是"轮询才发现"，以及差了多少毫秒。
+    // -1 表示这台机器从来没收到过通知（驱动/会话不支持），只能靠轮询。
+    int  correctionsLogged = 0;
+    bool notifiedMissing = false;
+    auto latencyMs = [&audio]() -> long long {
+        unsigned long long t = audio.NotifyTick();
+        if (!t) return -1;
+        unsigned long long nowTick = ::GetTickCount64();
+        return nowTick >= t ? static_cast<long long>(nowTick - t) : -1;
+    };
+
     while (!stop_.load()) {
         try {
             const bool wantLocked = locked_.load();
@@ -171,6 +183,18 @@ void VolumeLock::Loop() {
                             if (audio.SetVolume(target)) {
                                 wrote = true;
                                 fights_.fetch_add(1);
+                                const long long age = latencyMs();
+                                if (correctionsLogged < 5) {
+                                    ++correctionsLogged;
+                                    LogInfo("静音锁定：音量被改到 %d%%，已拉回 %d%%（%s，%lld ms）",
+                                            VolumeToPercent(st.volume), VolumeToPercent(target),
+                                            age >= 0 ? "变化通知触发" : "轮询发现", age);
+                                }
+                                if (age < 0 && !notifiedMissing) {
+                                    notifiedMissing = true;
+                                    LogWarn("本机从未收到音量变化通知（驱动或会话不支持），"
+                                            "只能按 %d ms 轮询纠正", kMutedIdleMs);
+                                }
                                 if (now - lastWarnAt >= seconds(30)) {
                                     lastWarnAt = now;
                                     LogWarn("静音锁定期间音量被改到 %d%%，已拉回 %d%%。"
@@ -230,6 +254,13 @@ void VolumeLock::Loop() {
                             wrote = true;
                             ++fightStreak;
                             fights_.fetch_add(1);
+                            const long long age2 = latencyMs();
+                            if (correctionsLogged < 5) {
+                                ++correctionsLogged;
+                                LogInfo("音量被改到 %d%%，已拉回 %d%%（%s，%lld ms）",
+                                        VolumeToPercent(st.volume), VolumeToPercent(target),
+                                        age2 >= 0 ? "变化通知触发" : "轮询发现", age2);
+                            }
                             if (fightStreak == 5 && now - lastWarnAt >= seconds(30)) {
                                 lastWarnAt = now;
                                 LogWarn("检测到音量被外部反复修改（设备 %d%% / 目标 %d%%），已持续纠正；"
@@ -265,10 +296,10 @@ void VolumeLock::Loop() {
             if (now < settleUntil) interval = static_cast<int>(duration_cast<milliseconds>(settleUntil - now).count()) + 40;
 
             // 小睡切片：锁定时 10ms（学生一拖滑块，最迟 10ms 内进入下一轮），
-            // 未锁定时 60ms（没必要那么勤）。收到变化通知会立刻跳出睡眠。
+            // 未锁定时 60ms（没必要那么勤）。变化通知或新指令都会立刻打断睡眠。
             const int slice = wantLocked ? 10 : 60;
             for (int waited = 0; waited < interval && !stop_.load(); waited += slice) {
-                if (audio.ConsumeDirty()) break;
+                if (audio.ConsumeDirty() || pending_.load()) break;
                 std::this_thread::sleep_for(milliseconds(slice));
             }
         } catch (const std::exception& e) {

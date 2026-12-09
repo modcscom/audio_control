@@ -33,8 +33,11 @@ python build.py x86 Release
 现在统一改成 **`AudioEndpointHost.exe`**，配套的窗口标题、托盘气泡、托盘退出密码框、日志文件名全部为英文
 （`Audio Endpoint Host` / `logs/AudioEndpointHost.log`），看起来就是一个音频端点宿主进程。
 
+- **任务管理器「进程」页显示的是版本资源里的 `FileDescription`，不是文件名**。只改 exe 名字不够，
+  `res/app.rc` 里的 `FileDescription` / `ProductName` / `InternalName` / `OriginalFilename` 也必须一起改，
+  否则任务管理器照样显示旧名字（v2.3.1 已全部改成 `Audio Endpoint Host`）。
 - **想换成别的名字**：直接把 `AudioEndpointHost.exe` 重命名即可，守护进程按自身路径重启，不依赖文件名。
-  若改成别的名字，把 `install_autostart.bat` 里的 `set "EXE=%~dp0..."` 两行一起改掉。
+  若改成别的名字，把 `install_autostart.bat` 里的 `set "EXE=%~dp0..."` 两行一起改掉，并同步改 `res/app.rc`。
 - **升级兼容**：`AudioEndpointHost.ini` 不存在时会自动退回读旧的 `ac_client.ini`，只换 exe 也能跑。
 - **旧名残留检测**：`--doctor` 的 `[3] 进程与开机自启` 会把还在跑的 `ac_client.exe` 标成
   `[旧版客户端] !! 会与本程序抢音量，请卸载`，并把旧任务 `AudioClientGuard` 一并列出。
@@ -118,6 +121,23 @@ AudioEndpointHost.exe --doctor
 实现方式：`IAudioEndpointVolume::RegisterControlChangeNotify` 订阅端点变化，回调里只置一个脏标志，
 锁定线程以小睡切片（锁定时 10ms）等待，收到标志立刻进入下一轮纠正——不靠轮询碰运气。
 回调绝不直接写设备（那是 Core Audio 的线程池线程，重入写会死锁）。
+
+日志会写清每次纠正是哪条路径触发的，用来判断有没有真的走事件：
+
+```
+[INFO ] 已订阅音量变化通知（事件驱动，反应约 20ms）
+[INFO ] 静音锁定：音量被改到 93%，已拉回 55%（变化通知触发，0 ms）
+```
+
+如果出现下面两行，说明这台机器的驱动/会话不下发通知，只能按 120ms 轮询纠正（约 150~300ms）：
+
+```
+[WARN ] 订阅音量变化通知失败 0x8007xxxx，改用轮询（反应会慢到几百毫秒）
+[WARN ] 本机从未收到音量变化通知（驱动或会话不支持），只能按 120 ms 轮询纠正
+```
+
+另外启动日志会打印 `运行会话: Session N`。**Session 0 就是服务模式**，那里通常收不到通知、也拦不住音量键，
+日志会额外警告——学生机请用托盘模式（`install_autostart.bat`）。
 
 ## 排查
 
