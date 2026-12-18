@@ -39,12 +39,19 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 LOG_FILE = os.path.join(BASE_DIR, "console.log")
-VERSION = "2.3.0"
+VERSION = "2.4.4"
 
 SESSION_COOKIE = "ac_session"
 SESSION_TTL = 12 * 3600          # 12 小时
 LOGIN_MAX_FAILS = 8              # 5 分钟内允许的失败次数
 LOGIN_WINDOW = 300
+
+
+def _local_ip() -> str:
+    try:
+        return socket.gethostbyname(socket.gethostname())
+    except OSError:
+        return "127.0.0.1"
 
 
 def emit(line: str) -> None:
@@ -211,6 +218,11 @@ class ClientSession:
         self.device_volume: float = 0.0
         self.device_muted: bool = False
         self.mute_fallback: bool = False
+        # v2.4：禁用声卡（真正禁用播放设备）/ 禁止调节（强制锁定 + 关面板 + 拦键）
+        self.device_disabled: bool = False
+        self.adjust_blocked: bool = False
+        self.device_admin: bool = True
+        self.device_error: str = ""
         self.connected_at: float = time.time()
         self.last_seen: float = time.time()
         self.send_lock = asyncio.Lock()
@@ -233,6 +245,10 @@ class ClientSession:
             "device_volume": round(self.device_volume, 4),
             "device_muted": self.device_muted,
             "mute_fallback": self.mute_fallback,
+            "device_disabled": self.device_disabled,
+            "adjust_blocked": self.adjust_blocked,
+            "device_admin": self.device_admin,
+            "device_error": self.device_error,
             "connected_at": self.connected_at,
             "last_seen": self.last_seen,
             "online_seconds": int(time.time() - self.connected_at),
@@ -346,12 +362,14 @@ class Hub:
                 "client_port": self.client_port,
                 "web_port": self.web_port,
                 "host": self.host,
-                "address": socket.gethostbyname(socket.gethostname()),
+                "address": _local_ip(),
             },
             "stats": {
                 "online": len(clients),
                 "muted": muted,
                 "locked": locked,
+                "device_disabled": sum(1 for c in clients if c["device_disabled"]),
+                "adjust_blocked": sum(1 for c in clients if c["adjust_blocked"]),
                 "normal": len(clients) - muted,
                 "avg_volume": round(avg, 4),
             },
@@ -407,6 +425,21 @@ class Hub:
             elif action == "unlock":
                 ok = await self.send(c, "unlock")
                 c.locked = False
+            elif action == "disable_audio":
+                ok = await self.send(c, "disable_audio")
+                c.device_disabled = True
+                c.device_error = ""
+            elif action == "enable_audio":
+                ok = await self.send(c, "enable_audio")
+                c.device_disabled = False
+                c.device_error = ""
+            elif action == "block_adjust":
+                ok = await self.send(c, "block_adjust")
+                c.adjust_blocked = True
+                c.locked = True
+            elif action == "unblock_adjust":
+                ok = await self.send(c, "unblock_adjust")
+                c.adjust_blocked = False
             elif action == "sync":
                 data: Dict[str, Any] = {}
                 if self.policy.get("volume") is not None:
@@ -444,6 +477,8 @@ class Hub:
             "mute": "静音", "unmute": "取消静音",
             "set_volume": f"设置音量 {int(v * 100)}%",
             "lock": "锁定音量", "unlock": "解除锁定", "sync": "同步策略",
+            "disable_audio": "禁用声卡", "enable_audio": "恢复声卡",
+            "block_adjust": "禁止调节音量", "unblock_adjust": "恢复调节音量",
         }.get(action, action)
         self.add_log("info", f"{label} → {sent}/{len(targets)} 台成功")
         self.notify_state(0.02)
@@ -499,6 +534,13 @@ async def handle_client(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.
                     session.volume = clamp01(data.get("volume"))
                 if "muted" in data:
                     session.muted = bool(data.get("muted"))
+                for k in ("device_disabled", "adjust_blocked"):
+                    if k in data:
+                        setattr(session, k, bool(data.get(k)))
+                if "device_admin" in data:
+                    session.device_admin = bool(data.get("device_admin"))
+                if "device_error" in data:
+                    session.device_error = str(data.get("device_error") or "")
 
                 # 同名机器重连：顶掉旧连接
                 old = hub.clients.get(session.client_id)
@@ -589,6 +631,14 @@ def _apply_reported(hub: Hub, session: ClientSession, data: Dict[str, Any]) -> N
         session.device_muted = bool(data.get("device_muted"))
     if "mute_fallback" in data:
         session.mute_fallback = bool(data.get("mute_fallback"))
+    if "device_disabled" in data:
+        session.device_disabled = bool(data.get("device_disabled"))
+    if "adjust_blocked" in data:
+        session.adjust_blocked = bool(data.get("adjust_blocked"))
+    if "device_admin" in data:
+        session.device_admin = bool(data.get("device_admin"))
+    if "device_error" in data:
+        session.device_error = str(data.get("device_error") or "")
 
     if session.muted and session.volume <= 0.005:
         policy_vol = hub.policy.get("volume")
@@ -846,10 +896,12 @@ async def handle_http(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.St
             return
 
         if path.startswith("/api/export.csv"):
-            rows = ["名称,IP,操作系统,音量,静音,锁定,连接时间"]
+            rows = ["名称,IP,操作系统,音量,静音,锁定,声卡,音量调节,连接时间"]
             for c in hub.clients.values():
                 rows.append(f'{c.name},{c.ip},{c.os},{int(c.volume * 100)}%,'
                             f'{"是" if c.muted else "否"},{"是" if c.locked else "否"},'
+                            f'{"已禁用" if c.device_disabled else "正常"},'
+                            f'{"已禁止" if c.adjust_blocked else "可调"},'
                             f'{datetime.fromtimestamp(c.connected_at).strftime("%Y-%m-%d %H:%M:%S")}')
             csv = "\ufeff" + "\n".join(rows)
             await send_http(writer, 200, csv.encode("utf-8"), "text/csv; charset=utf-8",
@@ -927,7 +979,11 @@ async def amain(host: str, client_port: int, web_port: int) -> None:
     http_server = await asyncio.start_server(
         lambda r, w: handle_http(hub, r, w), host, hub.web_port, reuse_address=True)
 
-    ip = socket.gethostbyname(socket.gethostname())
+    # 开机自启（SYSTEM）时网络/DNS 可能尚未就绪，取本机 IP 失败不能让服务起不来
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        ip = "127.0.0.1"
     hub.add_log("info", f"客户端服务已启动: {host}:{hub.client_port}")
     hub.add_log("info", f"管理控制台已启动: http://{ip}:{hub.web_port}")
 
@@ -979,6 +1035,19 @@ def main() -> None:
         asyncio.run(amain(args.host, args.client_port, args.web_port))
     except KeyboardInterrupt:
         print("\n服务已停止")
+    except OSError as exc:
+        # pythonw / 计划任务方式运行时 stderr 为空，未捕获异常会静默消失，必须落盘到 console.log
+        import traceback
+        code = getattr(exc, "winerror", None) or exc.errno
+        hint = ""
+        if code in (10048, 10013):
+            hint = "（端口被占用或无权绑定，可能已有一个控制台实例在运行）"
+        emit(f"[FATAL] 服务启动失败{hint}: {traceback.format_exc().strip()}")
+        sys.exit(1)
+    except Exception:
+        import traceback
+        emit(f"[FATAL] 服务异常退出: {traceback.format_exc().strip()}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

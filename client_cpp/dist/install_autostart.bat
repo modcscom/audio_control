@@ -2,10 +2,29 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "EXE=%~dp0AudioEndpointHost.exe"
-if not exist "%EXE%" set "EXE=%~dp0AudioEndpointHost32.exe"
-if not exist "%EXE%" (
+set "EXE="
+set "ARCH=%PROCESSOR_ARCHITECTURE%"
+if /i "%ARCH%"=="x86" if defined PROCESSOR_ARCHITEW6432 set "ARCH=%PROCESSOR_ARCHITEW6432%"
+if /i "%ARCH%"=="x86" (
+    if exist "%~dp0AudioEndpointHost32.exe" set "EXE=%~dp0AudioEndpointHost32.exe"
+) else (
+    if exist "%~dp0AudioEndpointHost.exe" set "EXE=%~dp0AudioEndpointHost.exe"
+)
+if not defined EXE if exist "%~dp0AudioEndpointHost.exe" set "EXE=%~dp0AudioEndpointHost.exe"
+if not defined EXE if exist "%~dp0AudioEndpointHost32.exe" set "EXE=%~dp0AudioEndpointHost32.exe"
+if not defined EXE (
     echo [ERROR] AudioEndpointHost.exe not found next to this script.
+    pause
+    exit /b 1
+)
+
+rem Administrator is required: the client must run elevated so the teacher
+rem console can really disable the sound card (PnP device disable).
+fltmc >nul 2>&1
+if errorlevel 1 net session >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Please run this script as Administrator.
+    echo         Elevated startup is required for the "disable sound card" feature.
     pause
     exit /b 1
 )
@@ -16,8 +35,10 @@ echo ============================================
 
 echo [0/4] Removing previous installation ...
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioClientTray /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioEndpointHost /f >nul 2>&1
 schtasks /delete /tn "AudioClientGuard" /f >nul 2>&1
 schtasks /delete /tn "AudioEndpointHost" /f >nul 2>&1
+schtasks /delete /tn "AudioEndpointHostEnsure" /f >nul 2>&1
 taskkill /IM ac_client.exe /F >nul 2>&1
 taskkill /IM ac_client_x86.exe /F >nul 2>&1
 rem IMPORTANT: kill the CURRENT audio host too, otherwise the freshly
@@ -27,25 +48,25 @@ taskkill /IM AudioEndpointHost.exe /F >nul 2>&1
 taskkill /IM AudioEndpointHost32.exe /F >nul 2>&1
 ping -n 3 127.0.0.1 >nul
 
-echo [1/4] Adding logon autostart entry ...
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioEndpointHost /t REG_SZ /d "\"%EXE%\"" /f >nul
+echo [1/4] Registering elevated logon task ...
+schtasks /create /tn "AudioEndpointHost" /tr "\"%EXE%\"" /sc onlogon /rl HIGHEST /f >nul
 if errorlevel 1 (
-    echo [ERROR] Failed to write registry.
+    echo [ERROR] Failed to register logon task.
     pause
     exit /b 1
 )
 
-echo [2/4] Registering watchdog task (every 5 minutes) ...
-schtasks /create /tn "AudioEndpointHost" /tr "\"%EXE%\" --ensure" /sc minute /mo 5 /f >nul
+echo [2/4] Registering watchdog task (every 5 minutes, elevated) ...
+schtasks /create /tn "AudioEndpointHostEnsure" /tr "\"%EXE%\" --ensure" /sc minute /mo 5 /rl HIGHEST /f >nul
 if errorlevel 1 (
-    echo [WARN] Could not register scheduled task. The built-in guard still works,
+    echo [WARN] Could not register watchdog task. The built-in guard still works,
     echo        but a full kill of both processes will not be auto-restarted.
 )
 
-echo [3/4] Starting now ...
+echo [3/4] Starting now (elevated) ...
 start "" "%EXE%"
 
-echo [4/4] Done. Running in the notification area.
+echo [4/4] Done. Running in the notification area as Administrator.
 echo NOTE: if the console is unreachable, edit AudioEndpointHost.ini host= first.
 echo To remove everything, run uninstall_autostart.bat as Administrator.
 pause

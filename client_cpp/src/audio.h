@@ -66,6 +66,7 @@ private:
     std::atomic<bool>     registered_{ false };
     std::atomic<unsigned long long> notifyTick_{ 0 };
     std::atomic<long>     refs_{ 1 };   // 对象由调用方持有，这里只用于 COM 引用计数
+    bool                  acquireWarned_ = false;  // 无设备时只告警一次，避免禁用声卡期间刷屏
     std::wstring          deviceId_;    // 当前控制的端点 ID
     std::string           deviceName_;
 };

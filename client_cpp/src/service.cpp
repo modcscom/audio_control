@@ -72,8 +72,8 @@ namespace {
             return;
         }
 
-        HANDLE th = ::CreateThread(nullptr, 0, ServiceWorker, nullptr, 0, nullptr);
-        if (th) ::CloseHandle(th);
+        // ServiceMain 必须保持到服务真正停止；提前返回会让 SCM 认为服务入口已结束。
+        ServiceWorker(nullptr);
     }
 
     std::wstring ExePath() {

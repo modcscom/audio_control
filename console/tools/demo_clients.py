@@ -29,6 +29,8 @@ class FakeClient:
         self.volume = round(random.uniform(0.2, 0.85), 2)
         self.muted = False
         self.locked = random.random() < 0.25
+        self.device_disabled = False
+        self.adjust_blocked = False
         self.writer = None
         # 演示"拦下外部改音量"的计数，让界面上的「干扰 N」有真实数据可看
         self.fights = 0
@@ -47,6 +49,10 @@ class FakeClient:
                     "session": "interactive",
                     "volume": self.volume,
                     "muted": self.muted,
+                    "locked": self.locked,
+                    "device_disabled": self.device_disabled,
+                    "adjust_blocked": self.adjust_blocked,
+                    "device_admin": True,
                 })
                 await asyncio.gather(self.heartbeat(), self.read_loop(reader))
             except Exception:
@@ -68,6 +74,10 @@ class FakeClient:
                 # 模拟客户端不发设备值的话，界面会误报"设备 0%"冲突
                 "device_volume": self.volume, "device_muted": self.muted,
                 "mute_fallback": False, "fights": self.fights,
+                "device_disabled": self.device_disabled,
+                "adjust_blocked": self.adjust_blocked,
+                "device_admin": True,
+                "device_error": "",
             })
 
     async def read_loop(self, stream):
@@ -96,10 +106,24 @@ class FakeClient:
             elif t == "lock":
                 self.locked = True
             elif t == "unlock":
-                self.locked = False
+                if not self.adjust_blocked:
+                    self.locked = False
+            elif t == "disable_audio":
+                self.device_disabled = True
+            elif t == "enable_audio":
+                self.device_disabled = False
+            elif t == "block_adjust":
+                self.adjust_blocked = True
+                self.locked = True
+            elif t == "unblock_adjust":
+                self.adjust_blocked = False
             await self.send("volume_status", {
                 "volume": self.volume, "muted": self.muted, "locked": self.locked,
                 "device_volume": self.volume, "device_muted": self.muted,
+                "device_disabled": self.device_disabled,
+                "adjust_blocked": self.adjust_blocked,
+                "device_admin": True,
+                "device_error": "",
             })
 
 
@@ -116,6 +140,12 @@ async def main(count):
         elif i == 1:
             # 第二台：锁定但未静音，也被改过 5 次
             c.locked, c.fights = True, 5
+        elif i == 2:
+            # 第三台：演示「禁用声卡」
+            c.device_disabled, c.locked = True, True
+        elif i == 3:
+            # 第四台：演示「禁止调节」
+            c.adjust_blocked, c.locked = True, True
         clients.append(c)
     await asyncio.gather(*(c.run() for c in clients))
 

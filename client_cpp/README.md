@@ -1,4 +1,42 @@
-# 机房音量控制 客户端（C++ / VS2022）v2.3.3
+# 机房音量控制 客户端（C++ / VS2022）v2.4.4
+
+## v2.4.4：Windows 7 兼容性加固 + 32 位自动选择
+
+- **不再静态导入 `CM_Disable_DevNode` / `CM_Enable_DevNode`**：改为运行时从 `cfgmgr32.dll`（退回 `setupapi.dll`）动态解析，避免 Win7 等旧系统因 `SETUPAPI.dll` 缺少转发导出导致进程启动时报"找不到程序入口点"。
+- **Win7 行为差异**：`CM_DISABLE_PERSIST` 仅 Win10+ 支持，失败时自动退回 `flags=0` 普通禁用；重启后保持禁用依靠 `SetupAPI(GLOBAL)` 的持久禁用 + 客户端启动时按 `ac_policy.dat` 重新禁用，两者都不依赖该标志。
+- **批处理自动按系统位数选 exe**：`install_autostart.bat` / `uninstall_autostart.bat` / `diagnose.bat` 读取 `PROCESSOR_ARCHITECTURE`，32 位系统自动选择 `AudioEndpointHost32.exe`（此前固定优先 x64，32 位系统会注册了任务却起不来）。
+- **兼容性**：x64 exe 的导入表仅含 Vista 起已有的 API，子系统版本 6.00，静态 CRT；Win7 SP1 无需安装 VC++ 运行库。**Win7 未真机实测**，「禁止调节」的关音量弹窗在 Win7 上属尽力而为。
+
+## v2.4.3 修复：端点已显示禁用、管理员权限已提，Win10 学生机仍能出声/拉音量
+
+- **「禁用声卡」改为禁用全部声卡设备（MEDIA 类）**：`ListMediaDevices()` 枚举"声音、视频和游戏控制器"下的 `HDAUDIO\FUNC_01...` / `USB\...` / `BTHENUM\...` / `ROOT\MEDIA\...` 等设备并用 `SetPnpDeviceEnabled(false)` 停用驱动；播放端点 `SWD\MMDEVAPI\...` 随之从设备树消失，已打开的播放流也会被切断。仍活动的端点（父设备不在 MEDIA 类的虚拟端点 / 旧版只禁过端点的情况）再用端点禁用逻辑兜底。
+- **每禁掉一个设备就落盘 `ac_policy.dat`**：禁用多个设备可能耗时十几秒（个别蓝牙音频设备一次要 4~5 秒），中途被结束/重启时已禁用的设备不会丢；恢复时先启用声卡设备、再启用遗留端点。
+- **枚举修正**：端点节点全部消失（声卡设备被禁后子节点被移除）时，不再把 Core Audio 的缓存列表当成"仍活动"，只保留节点确实存在的端点，避免误报失败；`--doctor` 的 `[2] 播放设备` 增加「声卡设备（MEDIA 类）」清单。
+- 测试宏与旧版兼容：`AC_TEST_FORCE_ENDPOINT_FAIL` 仍可验证端点禁用失败后的兜底路径；旧策略文件里 `SWD\MMDEVAPI\...` 端点 ID 仍会在恢复时被逐个启用。
+
+## v2.4.2 修复：v2.4.1 收到「禁用声卡」后没下文、机器照样出声
+
+- **降级静音保护（软禁用）**：进程未提权、或 PnP 禁用全部失败时，不再什么都不做，而是立刻强制「音量 0% + 静音 + 锁定 + 拦截音量键 + 关音量弹窗」，保证学生端无声也调不了；教师端显示 `已静音·降级`，`device_error` 写明原因（`未以管理员权限运行…已降级…`）。降级期间老师下发的音量/静音/锁定策略会被**暂存**，解除禁用时原样恢复（`EngageSoftShield / ReleaseSoftShield / ForceShieldOutput / RequestedVolume…`）。
+- **枚举交叉校验**：`EnumerateRenderEndpointNodes()` 区分"枚举 API 失败"和"没有端点"；再与 Core Audio 的 `ActiveCoreAudioRenderEndpointIds()` 对照，PnP 认为没启动但 Core Audio 仍报活动（且节点不是已禁用）的端点也会去禁；只有全部端点确实停用才记"已生效"。
+- **日志全路径留痕**：`收到指令：禁用声卡（…进程管理员权限=是/否）`、`开始禁用 N 个活动播放端点`、每个端点调用前 `正在禁用播放设备: …`、失败原因 `禁用声卡：<原因>` 每条指令至少一次；父设备被禁后同卡其余端点「随声卡设备一起停用」，不再误报失败。
+- **收到新指令立刻重试**：`deviceKick_` 清掉失败退避（之前失败后 5 秒内再点"禁用声卡"可能什么都不发生）。
+- 测试宏：`AC_TEST_FORCE_NOT_ELEVATED`（模拟普通用户，验证降级保护）、`AC_TEST_FORCE_ENDPOINT_FAIL`（模拟端点禁用无效，验证父设备兜底）。
+
+## v2.4.1 修复
+
+- **禁用声卡在 Win10 上"返回成功但没生效"**：每次禁用/启用后都用 `CM_Get_DevNode_Status` 回查真实状态，依次尝试 `SetupAPI(GLOBAL)` → `SetupAPI(CONFIGSPECIFIC)` → `CM_Disable_DevNode`；端点节点怎么都禁不掉时，退而禁用它的父设备（声卡适配器 `HDAUDIO\...` / `ROOT\MEDIA\...` / `USB\...`），同样彻底没声音。
+- **端点枚举改为 PnP 节点状态**（`StartedRenderEndpointIds`），不再依赖进程内有缓存的 `IMMDeviceEnumerator`；被系统重新启用的端点会被再次禁用。
+- **`device_ids` 统一存完整实例 ID**（`SWD\MMDEVAPI\{...}` 或父设备实例 ID），加载旧策略文件自动补前缀；修复"恢复声卡 / 重启后恢复"静默丢设备的问题。
+- **`--doctor`** 的 `[2] 播放设备` 增加「播放端点节点（PnP 真实状态，含已禁用）」。
+- 失败时日志与 `device_error` 带上每一步的返回码（`SetupAPI set=/call= flags= needReboot=`、`CM_Disable cr=`、`status= problem= started=`）。
+
+## v2.4 新增
+
+- **禁用声卡**：教师端下发 `disable_audio` 后，客户端禁用本机**全部活动播放端点**（`SWD\MMDEVAPI\{0.0.0.00000000}.{guid}`），并每 1.5 秒巡检一次，自动禁用新插入的 USB 耳机/HDMI 音频等设备；`enable_audio` 逐个恢复。被禁用的设备实例 ID 写入 `ac_policy.dat`（`device_ids`），重启后保持，也可用 `AudioEndpointHost.exe --restore-audio` 一键恢复。
+- **禁止调节**：`block_adjust` 强制锁定当前音量、无视 `block_keys` 拦截音量键、把 `close_volume_ui` 提升为 2（激进模式）关闭音量弹窗/合成器；生效期间忽略 `unlock` 与 `sync_settings.locked=false`。`unblock_adjust` 恢复为配置默认策略。
+- **权限**：禁用声卡需要管理员权限。`install_autostart.bat` 现在要求以管理员身份运行，改为注册**登录时以最高权限运行**的计划任务（`AudioEndpointHost`），兜底任务改名 `AudioEndpointHostEnsure`（每 5 分钟、提权），不再写 HKCU Run。
+- **状态上报**：心跳/注册新增 `device_disabled`、`adjust_blocked`、`device_admin`、`device_error`。
+- **无设备降级**：禁用声卡期间 `VolumeLock` 每 2 秒才重试一次音频接口，`AudioController` 的"无默认设备"告警只打一次，不会刷屏。
 
 ## 编译
 
@@ -18,9 +56,9 @@ python build.py x86 Release
 | 文件 | 说明 |
 | --- | --- |
 | `AudioEndpointHost.exe` | x64 主程序（托盘 / 服务 / 守护 三合一） |
-| `AudioEndpointHost32.exe` | 32 位版本，改名为 `AudioEndpointHost.exe` 后使用 |
+| `AudioEndpointHost32.exe` | 32 位版本；与 x64 版放在同一目录即可，`install_autostart.bat` / `uninstall_autostart.bat` / `diagnose.bat` 会按系统位数自动选择 |
 | `AudioEndpointHost.ini` | 配置（**必须改 host**） |
-| `install_autostart.bat` | 托盘模式安装：注册表自启 + 计划任务兜底 + 守护进程（**会先结束正在运行的旧实例**） |
+| `install_autostart.bat` | 托盘模式安装（**需管理员**）：注册提权登录任务 `AudioEndpointHost` + 5 分钟兜底任务 `AudioEndpointHostEnsure` + 守护进程（**会先结束正在运行的旧实例**） |
 | `stop_client.bat` | 升级前必备：删自启/计划任务并结束所有实例，否则新 exe 覆盖不进去 |
 | `uninstall_autostart.bat` | 彻底停止（删自启、删任务、结束进程） |
 | `install_service.bat` / `uninstall_service.bat` | Windows 服务模式（Session 0，无法拦音量键） |

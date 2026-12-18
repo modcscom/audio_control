@@ -620,6 +620,8 @@ input[type="range"].range.lg::-webkit-slider-thumb { width: 20px; height: 20px; 
 .mini-badge svg { width: 11px; height: 11px; fill: currentColor; }
 .mini-badge.on-mute { background: var(--warn-soft); color: var(--warn); }
 .mini-badge.on-lock { background: var(--ok-soft); color: var(--ok); }
+.mini-badge.on-device { background: var(--danger-soft); color: var(--danger); }
+.mini-badge.on-adjust { background: var(--brand-soft); color: var(--brand); }
 
 .mcard-vol { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .mcard-vol .range { flex: 1; height: 5px; }
@@ -659,8 +661,10 @@ input[type="range"].range.lg::-webkit-slider-thumb { width: 20px; height: 20px; 
 .status-chip.locked { background: var(--brand-soft); color: var(--brand); }
 /* 目标音量与设备真实值不一致：说明有别的程序在抢音量 */
 .status-chip.warn { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
+.status-chip.blocked { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
 
-.card-actions { display: flex; gap: 4px; }
+.card-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 4px; justify-content: end; }
+.card-actions .act-btn { justify-content: center; padding: 0 6px; font-size: 11px; white-space: nowrap; }
 
 .act-btn {
   height: 26px;
@@ -680,6 +684,8 @@ input[type="range"].range.lg::-webkit-slider-thumb { width: 20px; height: 20px; 
 .act-btn:hover { border-color: var(--border-strong); color: var(--text); background: var(--surface-2); }
 .act-btn.on { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
 .act-btn.lock.on { background: var(--ok-soft); color: var(--ok); }
+.act-btn.device.on { background: var(--danger-soft); color: var(--danger); }
+.act-btn.adjust.on { background: var(--brand-soft); color: var(--brand); }
 
 /* ---------------- 空状态 ---------------- */
 .empty {
@@ -774,8 +780,9 @@ input[type="range"].range.lg::-webkit-slider-thumb { width: 20px; height: 20px; 
 .cell-vol span { font-variant-numeric: tabular-nums; width: 34px; text-align: right; color: var(--text-2); }
 .cell-muted { color: var(--text-3); font-size: 12px; }
 .col-check { width: 38px; }
-.col-actions { width: 152px; }
-.row-actions { display: flex; gap: 4px; }
+.col-actions { width: 1%; white-space: nowrap; }
+.row-actions { display: flex; gap: 4px; flex-wrap: nowrap; justify-content: flex-end; }
+.row-actions .act-btn { padding: 0 6px; font-size: 11px; white-space: nowrap; }
 
 .checkbox { position: relative; display: inline-grid; place-items: center; cursor: pointer; }
 .checkbox input { position: absolute; opacity: 0; width: 100%; height: 100%; cursor: pointer; }

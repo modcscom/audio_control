@@ -17,6 +17,8 @@
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9H4Zm11.6 1.1 2.1 2.1 2.1-2.1 1.4 1.4L19.1 13.6l2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1 1.4-1.4Z"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5v2h1a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5Zm3 7V7a3 3 0 0 0-6 0v2h6Z"/></symbol>
   <symbol id="i-unlock" viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5h-2a3 3 0 0 0-6 0v2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5Z"/></symbol>
+  <symbol id="i-sound-off" viewBox="0 0 24 24"><path d="M4 9v6h3l5 4V5L7 9H4Zm10.3-.5 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4-2.1 2.1 2.1 2.1-1.4 1.4-2.1-2.1-2.1 2.1-1.4-1.4 2.1-2.1-2.1-2.1Z"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h8v2H4V6Zm10 0h6v2h-6V6Zm-4 5h10v2H10v-2Zm-6 0h4v2H4v-2Zm8 5h8v2h-8v-2Zm-8 0h6v2H4v-2Z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M10 4a6 6 0 1 0 3.7 10.7l4.3 4.3 1.4-1.4-4.3-4.3A6 6 0 0 0 10 4Zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7Z"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4L11 12.2V3ZM4 19h16v2H4v-2Z"/></symbol>
@@ -173,6 +175,10 @@
             <button class="btn primary" id="btn-apply-all">应用到全部机器</button>
             <button class="btn ghost" id="btn-lock-all">锁定全部</button>
             <button class="btn ghost" id="btn-unlock-all">解除锁定</button>
+            <button class="btn ghost" id="btn-device-off-all">全部禁用声卡</button>
+            <button class="btn ghost" id="btn-device-on-all">全部恢复声卡</button>
+            <button class="btn ghost" id="btn-adjust-off-all">全部禁止调节</button>
+            <button class="btn ghost" id="btn-adjust-on-all">全部恢复调节</button>
           </div>
         </div>
 
@@ -231,6 +237,10 @@
               <button class="btn sm ghost" data-batch="unmute">取消静音</button>
               <button class="btn sm ghost" data-batch="lock">锁定</button>
               <button class="btn sm ghost" data-batch="unlock">解锁</button>
+              <button class="btn sm danger-ghost" data-batch="disable_audio">禁用声卡</button>
+              <button class="btn sm ghost" data-batch="enable_audio">恢复声卡</button>
+              <button class="btn sm ghost" data-batch="block_adjust">禁止调节</button>
+              <button class="btn sm ghost" data-batch="unblock_adjust">恢复调节</button>
               <button class="btn sm primary" data-batch="volume">设置音量</button>
               <button class="btn sm text" id="btn-clear-selection">取消选择</button>
             </div>

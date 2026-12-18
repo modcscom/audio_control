@@ -6,6 +6,7 @@ echo  Audio Endpoint Host - stop before upgrade
 echo ============================================
 echo [1/3] Removing watchdog tasks ...
 schtasks /delete /tn "AudioEndpointHost" /f >nul 2>&1
+schtasks /delete /tn "AudioEndpointHostEnsure" /f >nul 2>&1
 schtasks /delete /tn "AudioClientGuard" /f >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioEndpointHost /f >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioClientTray /f >nul 2>&1

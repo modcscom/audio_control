@@ -302,6 +302,10 @@
             <svg viewBox="0 0 24 24"><use href="#i-mute"/></svg></span>
           <span class="mini-badge b-lock" title="音量已锁定" hidden>
             <svg viewBox="0 0 24 24"><use href="#i-lock"/></svg></span>
+          <span class="mini-badge b-device" title="声卡已禁用" hidden>
+            <svg viewBox="0 0 24 24"><use href="#i-sound-off"/></svg></span>
+          <span class="mini-badge b-adjust" title="已禁止调节音量" hidden>
+            <svg viewBox="0 0 24 24"><use href="#i-sliders"/></svg></span>
         </div>
       </div>
       <div class="mcard-vol">
@@ -313,6 +317,8 @@
         <div class="card-actions">
           <button class="act-btn b-mute-btn"></button>
           <button class="act-btn lock b-lock-btn"></button>
+          <button class="act-btn device b-device-btn"></button>
+          <button class="act-btn adjust b-adjust-btn"></button>
         </div>
       </div>`;
 
@@ -326,8 +332,12 @@
       chip: $(".status-chip", el),
       muteBadge: $(".b-mute", el),
       lockBadge: $(".b-lock", el),
+      deviceBadge: $(".b-device", el),
+      adjustBadge: $(".b-adjust", el),
       muteBtn: $(".b-mute-btn", el),
       lockBtn: $(".b-lock-btn", el),
+      deviceBtn: $(".b-device-btn", el),
+      adjustBtn: $(".b-adjust-btn", el),
     };
     el._refs = refs;
 
@@ -355,6 +365,16 @@
       const c = currentClient(client.id);
       if (!c) return;
       sendCommand(c.locked ? "unlock" : "lock", [c.id]);
+    });
+    refs.deviceBtn.addEventListener("click", () => {
+      const c = currentClient(client.id);
+      if (!c) return;
+      sendCommand(c.device_disabled ? "enable_audio" : "disable_audio", [c.id]);
+    });
+    refs.adjustBtn.addEventListener("click", () => {
+      const c = currentClient(client.id);
+      if (!c) return;
+      sendCommand(c.adjust_blocked ? "unblock_adjust" : "block_adjust", [c.id]);
     });
 
     return el;
@@ -391,6 +411,16 @@
     r.lockBadge.hidden = !client.locked;
     r.muteBadge.classList.toggle("on-mute", !!client.muted);
     r.lockBadge.classList.toggle("on-lock", !!client.locked);
+    r.deviceBadge.hidden = !client.device_disabled;
+    r.adjustBadge.hidden = !client.adjust_blocked;
+    r.deviceBadge.classList.toggle("on-device", !!client.device_disabled);
+    r.adjustBadge.classList.toggle("on-adjust", !!client.adjust_blocked);
+    r.deviceBadge.title = client.device_disabled && client.device_error
+      ? "已降级为强制静音：" + client.device_error
+      : "声卡已禁用";
+
+    // 声卡被禁用时没有可调的音量，滑杆置灰（教师仍可先设定解除后的目标值）
+    r.range.disabled = !!client.device_disabled;
 
     // 目标值与设备真实值差太多，说明有人在改动音量（学生拖滑块、极域、厂商音效面板、
     // 残留的旧客户端等）。静音状态也要报——静音时音量被改到 93% 同样是失控。
@@ -398,7 +428,21 @@
     const drift = Math.abs(devVol - (client.volume || 0));
     const conflict = drift > 0.05;
 
-    if (conflict) {
+    if (client.device_disabled) {
+      if (client.device_error) {
+        r.chip.className = "status-chip warn";
+        r.chip.textContent = "已静音·降级";
+        r.chip.title = client.device_error;
+      } else {
+        r.chip.className = "status-chip blocked";
+        r.chip.textContent = "声卡已禁用";
+        r.chip.title = "本机播放设备已被禁用，学生无声音也无法调节音量";
+      }
+    } else if (client.device_error) {
+      r.chip.className = "status-chip warn";
+      r.chip.textContent = "声卡操作失败";
+      r.chip.title = client.device_error;
+    } else if (conflict) {
       r.chip.className = "status-chip warn";
       r.chip.textContent = "设备 " + pct(devVol) + "%";
       r.chip.title =
@@ -409,9 +453,11 @@
       const fights = client.locked ? client.fights || 0 : 0;
       r.chip.className = "status-chip" + (client.muted ? " muted" : client.locked ? " locked" : "");
       r.chip.textContent =
-        (client.muted ? "静音中" : client.locked ? "锁定中" : "正常") +
+        (client.adjust_blocked ? "禁调中" : client.muted ? "静音中" : client.locked ? "锁定中" : "正常") +
         (fights > 0 ? ` · 干扰${fights}` : "");
-      r.chip.title = client.mute_fallback
+      r.chip.title = client.adjust_blocked
+        ? "已禁止学生调节音量：强制锁定、拦截音量键、关闭系统音量弹窗"
+        : client.mute_fallback
         ? "该声卡读不到静音标志，客户端已改用音量归零实现静音"
         : "设备音量 " + pct(devVol) + "%" +
           (fights > 0 ? `；已拦下 ${fights} 次外部音量改动` : "");
@@ -421,6 +467,14 @@
     r.muteBtn.textContent = client.muted ? "取消" : "静音";
     r.lockBtn.classList.toggle("on", !!client.locked);
     r.lockBtn.textContent = client.locked ? "解锁" : "锁定";
+    r.deviceBtn.classList.toggle("on", !!client.device_disabled);
+    r.deviceBtn.textContent = client.device_disabled ? "恢复声卡" : "禁声卡";
+    r.deviceBtn.title = client.device_admin === false
+      ? "客户端未以管理员权限运行，无法禁用声卡"
+      : "禁用本机全部播放设备（完全无声）";
+    r.adjustBtn.classList.toggle("on", !!client.adjust_blocked);
+    r.adjustBtn.textContent = client.adjust_blocked ? "恢复调节" : "禁调";
+    r.adjustBtn.title = "禁止调节：强制锁定音量、拦截音量键并关闭系统音量弹窗";
   }
 
   function renderCards() {
@@ -474,6 +528,8 @@
       <td class="col-actions"><div class="row-actions">
         <button class="act-btn b-mute-btn"></button>
         <button class="act-btn lock b-lock-btn"></button>
+        <button class="act-btn device b-device-btn"></button>
+        <button class="act-btn adjust b-adjust-btn"></button>
       </div></td>`;
 
     const check = $("input[type=checkbox]", tr);
@@ -490,6 +546,8 @@
       hb: $(".hb", tr),
       muteBtn: $(".b-mute-btn", tr),
       lockBtn: $(".b-lock-btn", tr),
+      deviceBtn: $(".b-device-btn", tr),
+      adjustBtn: $(".b-adjust-btn", tr),
     };
     tr._refs = refs;
 
@@ -520,6 +578,14 @@
       const c = currentClient(client.id);
       if (c) sendCommand(c.locked ? "unlock" : "lock", [c.id]);
     });
+    refs.deviceBtn.addEventListener("click", () => {
+      const c = currentClient(client.id);
+      if (c) sendCommand(c.device_disabled ? "enable_audio" : "disable_audio", [c.id]);
+    });
+    refs.adjustBtn.addEventListener("click", () => {
+      const c = currentClient(client.id);
+      if (c) sendCommand(c.adjust_blocked ? "unblock_adjust" : "block_adjust", [c.id]);
+    });
 
     return tr;
   }
@@ -543,7 +609,14 @@
     }
     const devVolT = client.device_volume || 0;
     const driftT = Math.abs(devVolT - (client.volume || 0));
-    if (driftT > 0.05) {
+    r.range.disabled = !!client.device_disabled;
+    if (client.device_disabled) {
+      r.st.innerHTML = client.device_error
+        ? `<span class="status-chip warn" title="${esc(client.device_error)}">已静音·降级</span>`
+        : `<span class="status-chip blocked" title="本机播放设备已被禁用，学生无声音也无法调节音量">声卡已禁用</span>`;
+    } else if (client.device_error) {
+      r.st.innerHTML = `<span class="status-chip warn" title="${esc(client.device_error)}">声卡操作失败</span>`;
+    } else if (driftT > 0.05) {
       r.st.innerHTML = `<span class="status-chip warn" title="目标 ${vol}%，设备实际 ${pct(
         devVolT
       )}%：有别的程序在改音量">设备 ${pct(devVolT)}%</span>`;
@@ -551,10 +624,12 @@
       const fightsT = client.locked ? client.fights || 0 : 0;
       r.st.innerHTML = `<span class="status-chip ${
         client.muted ? "muted" : client.locked ? "locked" : ""
-      }" title="设备音量 ${pct(devVolT)}%${
-        fightsT > 0 ? `；已拦下 ${fightsT} 次外部音量改动` : ""
+      }" title="${
+        client.adjust_blocked
+          ? "已禁止学生调节音量：强制锁定、拦截音量键、关闭系统音量弹窗"
+          : `设备音量 ${pct(devVolT)}%${fightsT > 0 ? `；已拦下 ${fightsT} 次外部音量改动` : ""}`
       }">${
-        (client.muted ? "静音中" : client.locked ? "锁定中" : "正常") +
+        (client.adjust_blocked ? "禁止调节" : client.muted ? "静音中" : client.locked ? "锁定中" : "正常") +
         (fightsT > 0 ? ` · 干扰${fightsT}` : "")
       }</span>`;
     }
@@ -565,6 +640,14 @@
     r.muteBtn.textContent = client.muted ? "取消" : "静音";
     r.lockBtn.classList.toggle("on", !!client.locked);
     r.lockBtn.textContent = client.locked ? "解锁" : "锁定";
+    r.deviceBtn.classList.toggle("on", !!client.device_disabled);
+    r.deviceBtn.textContent = client.device_disabled ? "恢复声卡" : "禁声卡";
+    r.deviceBtn.title = client.device_admin === false
+      ? "客户端未以管理员权限运行，无法禁用声卡"
+      : "禁用本机全部播放设备（完全无声）";
+    r.adjustBtn.classList.toggle("on", !!client.adjust_blocked);
+    r.adjustBtn.textContent = client.adjust_blocked ? "恢复调节" : "禁调";
+    r.adjustBtn.title = "禁止调节：强制锁定音量、拦截音量键并关闭系统音量弹窗";
 
     r.check.checked = state.selected.has(client.id);
     tr.classList.toggle("selected", r.check.checked);
@@ -686,6 +769,10 @@
           lock: "锁定音量",
           unlock: "解除锁定",
           sync: "同步策略",
+          disable_audio: "禁用声卡",
+          enable_audio: "恢复声卡",
+          block_adjust: "禁止调节音量",
+          unblock_adjust: "恢复调节音量",
         }[action] || action;
         toast(`${label} 已下发（${res.sent} 台）`, "ok");
       } else {
@@ -849,6 +936,27 @@
     });
     $("#btn-lock-all").addEventListener("click", () => sendCommand("lock", []));
     $("#btn-unlock-all").addEventListener("click", () => sendCommand("unlock", []));
+    $("#btn-device-off-all").addEventListener("click", async () => {
+      if (!state.clients.length) return toast("当前没有在线机器", "warn");
+      const ok = await confirmAction(
+        "全部禁用声卡",
+        `将禁用 <strong>${state.clients.length}</strong> 台在线机器的播放设备（完全无声，学生无法调节）。`,
+        "全部禁用"
+      );
+      if (ok) sendCommand("disable_audio", []);
+    });
+    $("#btn-device-on-all").addEventListener("click", () => {
+      if (!state.clients.length) return toast("当前没有在线机器", "warn");
+      sendCommand("enable_audio", []);
+    });
+    $("#btn-adjust-off-all").addEventListener("click", () => {
+      if (!state.clients.length) return toast("当前没有在线机器", "warn");
+      sendCommand("block_adjust", []);
+    });
+    $("#btn-adjust-on-all").addEventListener("click", () => {
+      if (!state.clients.length) return toast("当前没有在线机器", "warn");
+      sendCommand("unblock_adjust", []);
+    });
 
     // 搜索
     $("#search-dash").addEventListener("input", (e) => {
@@ -903,6 +1011,14 @@
         if (action === "volume") return promptVolume(ids);
         if (action === "mute") {
           const ok = await confirmAction("批量静音", `将选中的 <strong>${ids.length}</strong> 台机器静音。`, "静音");
+          if (!ok) return;
+        }
+        if (action === "disable_audio") {
+          const ok = await confirmAction(
+            "批量禁用声卡",
+            `将禁用选中的 <strong>${ids.length}</strong> 台机器的播放设备（完全无声，学生无法调节）。`,
+            "禁用声卡"
+          );
           if (!ok) return;
         }
         sendCommand(action, ids);

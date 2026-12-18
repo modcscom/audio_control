@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 #include "app.h"
 #include "config.h"
+#include "devctl.h"
 #include "guard.h"
 #include "log.h"
 #include "service.h"
@@ -119,11 +120,12 @@ namespace {
         // 托盘提示一律用英文：这行字学生把鼠标停在图标上就能看到，
         // 写成"已锁定/已静音"等于直接告诉他哪里能关。
         _snwprintf_s(buf, _TRUNCATE,
-                     L"%s | %d%%%s%s | %s",
+                     L"%s | %d%%%s%s%s | %s",
                      s.connected ? L"Connected" : L"Offline",
                      static_cast<int>(s.volume * 100 + 0.5f),
                      s.muted ? L" | Muted" : L"",
                      s.locked ? L" | Locked" : L"",
+                     s.deviceDisabled ? L" | AudioOff" : L"",
                      s.audioReady ? L"Audio OK" : L"Audio N/A");
         return buf;
     }
@@ -338,6 +340,16 @@ namespace {
                                  isDefault ? L"   <<< 默认设备" : L"");
                 }
 
+                if (id) {
+                    const std::wstring inst = ac::EndpointToInstanceId(id);
+                    const ac::DevNodeState ns = ac::QueryDevNodeState(inst);
+                    const std::wstring parent = ac::ParentInstanceId(inst);
+                    Doc(L"        PnP 节点: %s\n", inst.c_str());
+                    Doc(L"        节点状态: %s  problem=%lu  父设备: %s\n",
+                        !ns.found ? L"不存在" : (ns.disabled ? L"已禁用" : (ns.started ? L"已启动" : L"未启动")),
+                        ns.problem, parent.empty() ? L"(无)" : parent.c_str());
+                }
+
                 if (id) ::CoTaskMemFree(id);
                 d->Release();
             }
@@ -348,6 +360,39 @@ namespace {
         if (def) def->Release();
         en->Release();
         if (SUCCEEDED(hrCo)) ::CoUninitialize();
+    }
+
+    void DumpEndpointNodes() {
+        // 不经过 Core Audio（它有进程内缓存），直接看 PnP 节点的真实状态
+        const std::vector<ac::EndpointNodeInfo> nodes = ac::ListRenderEndpointNodes();
+        if (nodes.empty()) {
+            Doc(L"    没有任何播放端点节点（声卡已被禁用，或本机没有音频设备）\n");
+            return;
+        }
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const ac::EndpointNodeInfo& n = nodes[i];
+            const wchar_t* st = n.state.disabled ? L"已禁用"
+                              : (n.state.started ? L"已启动" : L"未启动");
+            Doc(L"    [%u] %s\n", static_cast<unsigned>(i), n.instanceId.c_str());
+            Doc(L"        状态: %s  problem=%lu  status=0x%lx\n", st, n.state.problem, n.state.status);
+            if (!n.parent.empty()) Doc(L"        声卡设备: %s\n", n.parent.c_str());
+        }
+    }
+
+    void DumpMediaDevices() {
+        // 声卡设备（MEDIA 类）：v2.4.3 起"禁用声卡"禁用的就是它们
+        const std::vector<ac::EndpointNodeInfo> media = ac::ListMediaDevices();
+        if (media.empty()) {
+            Doc(L"    没有任何声卡设备节点\n");
+            return;
+        }
+        for (size_t i = 0; i < media.size(); ++i) {
+            const ac::EndpointNodeInfo& n = media[i];
+            const wchar_t* st = n.state.disabled ? L"已禁用"
+                              : (n.state.started ? L"已启动" : L"未启动");
+            Doc(L"    [%u] %s\n", static_cast<unsigned>(i), n.instanceId.c_str());
+            Doc(L"        状态: %s  problem=%lu\n", st, n.state.problem);
+        }
     }
 
     void DumpProcesses() {
@@ -561,6 +606,63 @@ namespace {
         }
     }
 
+    // --restore-audio：卸载 / 修复前调用，把 ac_policy.dat 里记录的被禁用播放设备
+    // 全部重新启用，避免卸载客户端后学生机仍然没有声音。
+    int RunRestoreAudio() {
+        EnsureConsole();
+        ::SetConsoleOutputCP(CP_UTF8);
+        const std::wstring path = ac::ExeDir() + L"ac_policy.dat";
+        std::string text;
+        if (!ac::ReadTextFile(path, text) || text.empty()) {
+            std::wprintf(L"没有本地策略文件，无需恢复播放设备。\n");
+            return 0;
+        }
+        tj::Value v;
+        std::string err;
+        if (!tj::Value::Parse(text, v, &err) || !v.IsObject()) {
+            std::wprintf(L"策略文件无法解析：%hs\n", err.c_str());
+            return 1;
+        }
+        int ok = 0, fail = 0;
+        // device_ids 里存的是 PnP 实例 ID：v2.4.1 起是完整实例 ID（端点 SWD\MMDEVAPI\...
+        // 或声卡设备 HDAUDIO\... / USB\...），旧版策略文件里是不带前缀的裸端点 ID，这里兼容两种。
+        std::vector<std::wstring> insts;
+        const tj::Value& ids = v["device_ids"];
+        if (ids.IsArray()) {
+            for (const auto& it : ids.arr) {
+                std::string s = it.AsString();
+                if (s.empty()) continue;
+                int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+                if (n <= 0) continue;
+                std::wstring w(static_cast<size_t>(n), L'\0');
+                ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+                w.resize(static_cast<size_t>(n - 1));
+                if (w.find(L'\\') == std::wstring::npos) w = ac::EndpointToInstanceId(w);
+                insts.push_back(w);
+            }
+        }
+        // 先恢复声卡设备（适配器），再恢复端点
+        std::vector<std::wstring> order;
+        for (const auto& w : insts) if (!ac::IsEndpointInstanceId(w)) order.push_back(w);
+        for (const auto& w : insts) if (ac::IsEndpointInstanceId(w)) order.push_back(w);
+
+        for (const auto& w : order) {
+            ac::DevOpResult r = ac::SetPnpDeviceEnabled(w, true);
+            if (r.ok) {
+                ++ok;
+                std::wprintf(L"已恢复: %s（%hs）\n", w.c_str(), r.info.c_str());
+            } else {
+                ++fail;
+                std::wprintf(L"恢复失败: %s（%hs）\n", w.c_str(), r.info.c_str());
+            }
+        }
+        v["device_disabled"] = tj::Value(false);
+        v["device_ids"] = tj::Value::Array();
+        ac::WriteTextFile(path, v.Dump());
+        std::wprintf(L"恢复完成：成功 %d 个，失败 %d 个。\n", ok, fail);
+        return fail == 0 ? 0 : 1;
+    }
+
     int RunDoctor(bool noPause) {
         EnsureConsole();
         ::SetConsoleOutputCP(CP_UTF8);
@@ -583,10 +685,17 @@ namespace {
         Doc(L"    拦音量键 / 守护 / 策略持久化 = %s / %s / %s\n",
                      cfg.blockKeys ? L"开" : L"关", cfg.guard ? L"开" : L"关",
                      cfg.persistPolicy ? L"开" : L"关");
+        Doc(L"    进程权限    = %s\n",
+                     ac::IsProcessElevated() ? L"管理员（可禁用/恢复声卡）"
+                                             : L"普通用户（禁用声卡不可用，请用管理员运行 install_autostart.bat）");
         Doc(L"\n");
 
         Doc(L"[2] 播放设备（重点：默认设备才是被控制的那个）\n");
         DumpEndpoints();
+        Doc(L"    播放端点节点（PnP 真实状态，含已禁用）：\n");
+        DumpEndpointNodes();
+        Doc(L"    声卡设备（MEDIA 类，禁用声卡就是禁用它们）：\n");
+        DumpMediaDevices();
         Doc(L"\n");
 
         Doc(L"[3] 进程与开机自启\n");
@@ -730,6 +839,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR lpCmdLine, int) {
             while (_kbhit()) _getch();
             return 0;
         }
+
+        if (HasArg(args, L"--restore-audio")) return RunRestoreAudio();
 
         if (HasArg(args, L"--doctor")) return RunDoctor(HasArg(args, L"--no-pause"));
 

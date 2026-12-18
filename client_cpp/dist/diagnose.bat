@@ -82,10 +82,18 @@ if "!OK!"=="1" (
 rem ---------- 6. doctor ----------
 echo.
 echo [6/6] audio devices, processes, saved policy
-if exist "AudioEndpointHost.exe" (
-    start "aeh_doctor" /wait "AudioEndpointHost.exe" --doctor --no-pause
-) else if exist "AudioEndpointHost32.exe" (
-    start "aeh_doctor" /wait "AudioEndpointHost32.exe" --doctor --no-pause
+set "DRV="
+set "DARCH=%PROCESSOR_ARCHITECTURE%"
+if /i "%DARCH%"=="x86" if defined PROCESSOR_ARCHITEW6432 set "DARCH=%PROCESSOR_ARCHITEW6432%"
+if /i "%DARCH%"=="x86" (
+    if exist "AudioEndpointHost32.exe" set "DRV=AudioEndpointHost32.exe"
+) else (
+    if exist "AudioEndpointHost.exe" set "DRV=AudioEndpointHost.exe"
+)
+if not defined DRV if exist "AudioEndpointHost.exe" set "DRV=AudioEndpointHost.exe"
+if not defined DRV if exist "AudioEndpointHost32.exe" set "DRV=AudioEndpointHost32.exe"
+if defined DRV (
+    start "aeh_doctor" /wait "!DRV!" --doctor --no-pause
 )
 if exist "logs\doctor.txt" (
     echo.

@@ -1,7 +1,15 @@
-# 教师端 Web 控制台 v2.3.0
+# 教师端 Web 控制台 v2.4.4
 
 零第三方依赖的常驻服务：**8888** 端口对接客户端，**8080** 端口提供管理界面与 SSE 实时推送。
 v2.1 起控制台需要登录，未登录访问任何页面都会跳转到登录页。
+
+## v2.4 新增：禁用声卡 / 禁止调节
+
+- 机器卡片、机器列表每台机器新增两个开关按钮：**禁声卡 / 恢复声卡**、**禁调 / 恢复调节**；机器列表批量栏与监控台全局区也各有一组「全部禁用声卡 / 全部恢复声卡 / 全部禁止调节 / 全部恢复调节」。
+- 对应指令：`disable_audio`、`enable_audio`、`block_adjust`、`unblock_adjust`（均走 `POST /api/cmd`，`ids` 为空表示全部在线机器）。
+- 客户端在 `register` / `heartbeat` / `volume_status` 中上报 `device_disabled`、`adjust_blocked`、`device_admin`、`device_error`，界面据此显示徽标、状态标签（声卡已禁用 / 已静音·降级 / 禁调中 / 声卡操作失败）并在声卡禁用时置灰音量滑杆。`已静音·降级` 表示客户端没有管理员权限（或 PnP 禁用失败）而进入的强制静音保护，悬浮提示里有原因。
+- 这两个开关**不写入全局策略**（不会自动套用到新上线机器），由教师按需下发；状态持久化在客户端 `ac_policy.dat`，客户端重连后自动恢复上报。
+- `stats` 新增 `device_disabled`、`adjust_blocked` 计数；`/api/export.csv` 新增「声卡」「音量调节」两列。
 
 ## 一、首次运行
 
@@ -116,7 +124,9 @@ python console_server.py --set-password 新的密码
 | `web/assets/app.css` | 主题变量、深浅色、组件样式 |
 | `tools/demo_clients.py` | 模拟学生机，联调 / 演示用 |
 | `tools/selftest.py` | 一键自检：起服务 → 登录 → 模拟上线 → 截图 → 校验鉴权 |
-| `install_service.bat` | 注册开机自启（计划任务 `AudioVolumeConsole`，SYSTEM） |
+| `install_service.bat` | 注册开机自启（计划任务 `AudioVolumeConsole`，SYSTEM；实际注册由同目录 `install_service.ps1` 完成并自检） |
+| `install_service.ps1` | 用 PowerShell 注册计划任务：无 72 小时运行上限、崩溃自动重启、指定工作目录 |
+| `diagnose_service.bat` | 一键排查自启失败：任务状态/上次结果、进程、端口、`console.log` 末尾 |
 | `uninstall_service.bat` | 删除上述计划任务 |
 | `open_firewall.bat` | 放行 TCP 8888 与 8080 |
 
@@ -140,7 +150,7 @@ python console_server.py --set-password 新的密码
 | `POST /api/apply` | 🔒 | 把当前策略同步到所有在线机器 |
 | `GET /api/export.csv` | 🔒 | 导出在线机器清单（UTF-8 BOM，Excel 直接打开） |
 
-`action` 取值：`mute`、`unmute`、`set_volume`、`lock`、`unlock`、`sync`。
+`action` 取值：`mute`、`unmute`、`set_volume`、`lock`、`unlock`、`sync`、`disable_audio`、`enable_audio`、`block_adjust`、`unblock_adjust`。
 
 > `set_volume` **不会**隐式取消静音——静音中调音量只改"解除静音后回到多少"，
 > 屏幕上的静音状态不变。这是 v2.1 修掉"取消静音后音量变 0"的关键约定。
@@ -261,3 +271,16 @@ python tools/selftest.py
 **「锁定时拦截音量键」不生效**
 - 客户端必须是**托盘模式**（`RunTray`）。`--console` 前台模式不装键盘钩子，
   Windows 服务（Session 0）也无法拦用户桌面的音量键。
+
+**服务器重启后控制台没有自动启动**
+- 先运行 `diagnose_service.bat`（管理员），看第 2 节的 `State`、`LastRunTime`、`LastTaskResult`：
+  - 任务不存在 → 当时 `install_service.bat` 没以管理员身份运行成功，重跑即可。
+  - `LastRunTime` 为空 / 早于本次开机 → 开机触发器没触发（任务被禁用或被安全软件拦截）。
+  - `0x1` / `0x2` / `0x80070002` → SYSTEM 找不到 `pythonw.exe` 或 `console_server.py`
+    （Python 装在移动过/未挂载的盘、或磁盘尚未就绪），重跑 `install_service.bat` 重新解析路径。
+  - `0x80070005` → 目录/磁盘权限不足（如 E: 为网络映射盘、BitLocker 未自动解锁、EFS 加密）。
+  - `0x41301` 且端口未监听 → 进程启动了但内部报错，看 `console.log` 末尾的 `[FATAL]` 行
+    （v2.3 起启动异常会落盘，旧版 `pythonw` 下异常是静默消失的）。
+- 旧版 `install_service.bat` 用 `schtasks /Create` 注册，有三个坑：`pythonw.exe` 取自当前用户 PATH；
+  任务默认带 **72 小时运行上限**（跑满 3 天被任务计划程序杀掉）；工作目录为空（`System32`）。
+  新版改由 `install_service.ps1` 注册并立即自检。

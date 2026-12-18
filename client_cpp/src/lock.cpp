@@ -174,6 +174,10 @@ void VolumeLock::Loop() {
     int  uiClosedLogs = 0;
     bool uiArmed = false;      // 上一轮是否处于"拦截音量弹窗"状态（用于解锁时收尾）
 
+    // 没有可用播放设备时（例如教师端「禁用声卡」期间）不要每 150ms 重建一次 COM 接口，
+    // 每 2 秒重试一次即可；设备恢复后下一轮就会重新拿到端点。
+    auto nextAudioRetry = steady_clock::now();
+
     while (!stop_.load()) {
         try {
             const bool wantLocked = locked_.load();
@@ -183,8 +187,13 @@ void VolumeLock::Loop() {
             if (applyNow) retry = Retry{};       // 收到新指令：重新开始纠正
 
             // 默认设备可能被插拔耳机、虚拟声卡或管控软件换掉，每轮都校验一次
-            audio.EnsureDefault();
-            if (!audio.Ready()) audio.Init();
+            if (audio.Ready()) {
+                audio.EnsureDefault();
+            } else if (steady_clock::now() >= nextAudioRetry) {
+                if (!audio.Init()) {
+                    nextAudioRetry = steady_clock::now() + seconds(2);
+                }
+            }
 
             // ---- close_volume_ui：锁定期间把系统音量弹窗直接关掉 --------------
             // 为什么需要它：Windows 的音量面板内部缓存了一份音量值，学生拖动

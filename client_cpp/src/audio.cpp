@@ -69,9 +69,15 @@ bool AudioController::Acquire() {
     IMMDevice* device = nullptr;
     HRESULT hr = enumerator_->GetDefaultAudioEndpoint(eRender, eConsole, &device);
     if (FAILED(hr) || !device) {
-        LogWarn("GetDefaultAudioEndpoint failed: 0x%08X（可能没有可用播放设备）", static_cast<unsigned>(hr));
+        // 没有可用播放设备是正常状态（例如教师端"禁用声卡"期间），只告警一次
+        if (!acquireWarned_) {
+            acquireWarned_ = true;
+            LogWarn("GetDefaultAudioEndpoint failed: 0x%08X（可能没有可用播放设备，将等待设备恢复）",
+                    static_cast<unsigned>(hr));
+        }
         return false;
     }
+    acquireWarned_ = false;
 
     hr = device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
                           reinterpret_cast<void**>(&endpoint_));
@@ -156,7 +162,8 @@ bool AudioController::Refresh() {
 
 bool AudioController::EnsureDefault() {
     if (!enumerator_) return false;
-    if (!endpoint_) return Acquire();
+    // 端点尚未取得时不在这里反复 Acquire：交给锁定线程按节流节奏调用 Init()
+    if (!endpoint_) return false;
 
     IMMDevice* device = nullptr;
     HRESULT hr = enumerator_->GetDefaultAudioEndpoint(eRender, eConsole, &device);
