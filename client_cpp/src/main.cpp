@@ -56,6 +56,85 @@ namespace {
         return any ? v : defVal;
     }
 
+    // 单实例互斥体：优先 Global\（跨会话可见，管理员/服务进程可用），
+    // 创建失败再回退 Local\。同时兼容旧版本只创建 Local\ 的情况。
+    // 背景：计划任务以最高权限运行在用户会话，如果同一台机器还有另一个会话
+    // （旧服务 Session 0 / 多用户同时登录 / 远程桌面），Local\ 互斥体互相看不见，
+    // 两个客户端会同时连服务器、互相顶掉、无限重连，控制台日志就会刷屏。
+    HANDLE AcquireSingleton(const wchar_t* name, bool& alreadyRunning) {
+        alreadyRunning = false;
+        const std::wstring g = std::wstring(L"Global\\") + name;
+        const std::wstring l = std::wstring(L"Local\\") + name;
+
+        auto exists = [](const std::wstring& n) -> bool {
+            HANDLE h = ::OpenMutexW(SYNCHRONIZE, FALSE, n.c_str());
+            if (h) { ::CloseHandle(h); return true; }
+            return ::GetLastError() == ERROR_ACCESS_DENIED;   // 存在但无权打开
+        };
+        if (exists(g) || exists(l)) {
+            alreadyRunning = true;
+            return nullptr;
+        }
+
+        HANDLE h = ::CreateMutexW(nullptr, TRUE, g.c_str());
+        if (h) {
+            if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+                ::CloseHandle(h);
+                alreadyRunning = true;
+                return nullptr;
+            }
+            return h;
+        }
+        h = ::CreateMutexW(nullptr, TRUE, l.c_str());
+        if (h) {
+            if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+                ::CloseHandle(h);
+                alreadyRunning = true;
+                return nullptr;
+            }
+            return h;
+        }
+        return nullptr;   // 连 Local 都建不了：不拦，按首次运行处理
+    }
+
+    // 清理历史遗留的 Windows 服务：AudioClientSvc（本程序 install_service.bat 安装）、
+    // AudioControlStudent（旧版 Python nssm 服务）。
+    // 它们以 LocalSystem 运行在 Session 0：即使磁盘上的 exe 已经换成新版，只要服务注册
+    // 还在，开机仍会用 --service 拉起新 exe；教师端就会看到同一台机器有两个客户端
+    // （一个 SYSTEM、一个 Administrator），两个连接互相顶掉、2 秒重连，日志一直刷。
+    // 托盘模式启动时自动停掉并删除，相当于自动补跑一遍 install_autostart.bat 的清理。
+    bool RemoveLegacyServices() {
+        bool removed = false;
+        SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!scm) return false;
+        const wchar_t* names[] = { L"AudioClientSvc", L"AudioControlStudent" };
+        for (const wchar_t* name : names) {
+            SC_HANDLE svc = ::OpenServiceW(scm, name, SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS);
+            if (!svc) continue;
+            SERVICE_STATUS st = { 0 };
+            if (::ControlService(svc, SERVICE_CONTROL_STOP, &st)) {
+                for (int i = 0; i < 50; ++i) {
+                    SERVICE_STATUS_PROCESS ssp = { 0 };
+                    DWORD need = 0;
+                    if (!::QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO,
+                                                reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &need))
+                        break;
+                    if (ssp.dwCurrentState == SERVICE_STOPPED) break;
+                    ::Sleep(100);
+                }
+            }
+            if (::DeleteService(svc)) {
+                removed = true;
+                ac::LogInit(ac::LogDir(), ac::LogLevel::Info);
+                ac::LogWarn("发现遗留服务 %ls（以 SYSTEM 运行，会多连一份服务器），已自动停止并删除",
+                            name);
+            }
+            ::CloseServiceHandle(svc);
+        }
+        ::CloseServiceHandle(scm);
+        return removed;
+    }
+
     std::wstring Utf8ToWide(const std::string& s) {
         if (s.empty()) return L"";
         int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
@@ -131,10 +210,12 @@ namespace {
     }
 
     int RunTray(HINSTANCE hinst) {
-        HANDLE mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\AudioClientTrayMutex");
-        if (mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-            MessageBoxW(nullptr, L"Audio Endpoint Host is already running.",
-                        L"Audio Endpoint Host", MB_ICONINFORMATION | MB_OK);
+        bool trayAlready = false;
+        HANDLE mutex = AcquireSingleton(L"AudioClientTrayMutex", trayAlready);
+        if (trayAlready) {
+            // 不再弹框：计划任务/兜底任务并发启动时弹框会卡住进程（v2.4.6 的教训）
+            ac::LogInit(ac::LogDir(), ac::LogLevel::Info);
+            ac::LogWarn("已有另一个托盘客户端在运行，本次启动直接退出");
             return 0;
         }
 
@@ -167,7 +248,9 @@ namespace {
                              ::ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                          },
                          Utf8ToWide(cfg.exitPassword))) {
-            MessageBoxW(nullptr, L"创建系统托盘图标失败，程序退出。", L"Audio Endpoint Host", MB_ICONERROR | MB_OK);
+            // 托盘图标创建失败不再弹框阻塞：计划任务/登录自启时无人值守，
+            // 弹框会卡住进程并让兜底任务误以为客户端仍在运行。
+            ac::LogError("创建系统托盘窗口失败，程序退出");
             return 1;
         }
 
@@ -235,10 +318,14 @@ namespace {
 
     // --ensure：由计划任务定时调用，客户端没在跑就拉起（兜底防杀）
     int RunEnsureMode() {
-        HANDLE m = ::OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\AudioClientTrayMutex");
-        if (m) {
-            ::CloseHandle(m);
-            return 0;   // 已在运行
+        // 新版用 Global\，旧版用 Local\：两种都要认，否则兜底任务会重复拉起
+        for (const wchar_t* n : { L"Global\\AudioClientTrayMutex", L"Local\\AudioClientTrayMutex" }) {
+            HANDLE m = ::OpenMutexW(SYNCHRONIZE, FALSE, n);
+            if (m) {
+                ::CloseHandle(m);
+                return 0;   // 已在运行
+            }
+            if (::GetLastError() == ERROR_ACCESS_DENIED) return 0;   // 存在但无权打开
         }
         wchar_t path[MAX_PATH] = { 0 };
         ::GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -567,6 +654,7 @@ namespace {
         PROCESSENTRY32W pe;
         pe.dwSize = sizeof(pe);
         int running = 0;
+        int session0 = 0;
         if (::Process32FirstW(snap, &pe)) {
             do {
                 const std::wstring exe = pe.szExeFile;
@@ -586,6 +674,7 @@ namespace {
                     ::CloseHandle(h);
                 }
                 ::ProcessIdToSessionId(pe.th32ProcessID, &sid);
+                if (sid == 0) ++session0;
 
                 Doc(L"    [运行中] PID %lu  Session %lu  %s\n",
                     static_cast<unsigned long>(pe.th32ProcessID),
@@ -603,6 +692,13 @@ namespace {
         ::CloseHandle(snap);
         if (running == 0) {
             Doc(L"    现在没有客户端进程在跑 —— 这种情况下锁定根本不会生效\n");
+        }
+        if (session0 > 0) {
+            Doc(L"    !! 有 %d 个实例运行在 Session 0（SYSTEM）：这是旧版 Windows 服务"
+                L"（AudioClientSvc）或 SYSTEM 计划任务，教师端会看到同一台机器多出一个 "
+                L"SYSTEM 客户端。\n", session0);
+            Doc(L"       托盘模式启动时会自动停止并删除 AudioClientSvc / AudioControlStudent；"
+                L"若仍存在，请以管理员运行 install_autostart.bat（或 uninstall_service.bat）。\n");
         }
     }
 
@@ -867,19 +963,23 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR lpCmdLine, int) {
         // 各自把音量拉回自己的目标值，表现就是音量在 0% 和 55% 之间一直跳。
         const bool wantService = HasArg(args, L"--service");
         const bool wantConsole = HasArg(args, L"--console");
-        HANDLE audioOwner = ::CreateMutexW(nullptr, TRUE, L"Local\\AudioClientAudioOwner");
-        if (audioOwner && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-            ::CloseHandle(audioOwner);
-            audioOwner = nullptr;
+        // 托盘/控制台模式启动前先清掉遗留服务，避免 Session 0 的 SYSTEM 实例抢在前面
+        const bool removedLegacy = wantService ? false : RemoveLegacyServices();
+        bool audioAlready = false;
+        HANDLE audioOwner = AcquireSingleton(L"AudioClientAudioOwner", audioAlready);
+        if (audioAlready && removedLegacy) {
+            // 刚被停掉的遗留服务进程可能还没完全退出，稍等它释放互斥体
+            for (int i = 0; i < 50 && audioAlready; ++i) {
+                ::Sleep(100);
+                if (audioOwner) { ::CloseHandle(audioOwner); audioOwner = nullptr; }
+                audioOwner = AcquireSingleton(L"AudioClientAudioOwner", audioAlready);
+            }
+        }
+        if (audioAlready) {
+            if (audioOwner) { ::CloseHandle(audioOwner); audioOwner = nullptr; }
             ac::LogInit(ac::LogDir(), ac::LogLevel::Info);
             ac::LogWarn("已有另一个客户端实例在控制本机音量，本次启动直接退出（%s 模式）",
                         wantService ? "服务" : (wantConsole ? "控制台" : "托盘"));
-            if (!wantService) {
-                ::MessageBoxW(nullptr,
-                              L"An audio endpoint host is already running.\n\n"
-                              L"Run uninstall_autostart.bat first if you need to switch modes.",
-                              L"Audio Endpoint Host", MB_ICONINFORMATION | MB_OK);
-            }
             return 0;
         }
 

@@ -4,10 +4,15 @@ cd /d "%~dp0"
 echo ============================================
 echo  Audio Endpoint Host - stop before upgrade
 echo ============================================
-echo [1/3] Removing watchdog tasks ...
+echo [1/3] Removing watchdog tasks and legacy services ...
 schtasks /delete /tn "AudioEndpointHost" /f >nul 2>&1
 schtasks /delete /tn "AudioEndpointHostEnsure" /f >nul 2>&1
 schtasks /delete /tn "AudioClientGuard" /f >nul 2>&1
+sc stop AudioClientSvc >nul 2>&1
+sc delete AudioClientSvc >nul 2>&1
+sc stop AudioControlStudent >nul 2>&1
+sc delete AudioControlStudent >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'student_service' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioEndpointHost /f >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioClientTray /f >nul 2>&1
 

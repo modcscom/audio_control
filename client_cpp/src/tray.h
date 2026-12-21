@@ -36,6 +36,10 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void ShowMenu();
+    void HandleCommand(UINT id);
+    void ApplyTooltip();
+    bool AddIcon();
+    void ScheduleAddIcon();
 
     HWND            hwnd_ = nullptr;
     HINSTANCE       hinst_ = nullptr;
@@ -48,6 +52,11 @@ private:
     std::wstring    tooltip_ = L"Audio Endpoint Host - starting";
     std::wstring    exitPassword_;
     bool            added_ = false;
+    bool            menuOpen_ = false;
+    bool            pendingRefresh_ = false;
+    ULONGLONG       lastMenuTick_ = 0;
+    UINT            msgTaskbarCreated_ = 0;
+    int             addAttempts_ = 0;
 
     static Tray* self_;
 };

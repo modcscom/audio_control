@@ -1,4 +1,31 @@
-# 机房音量控制 客户端（C++ / VS2022）v2.4.4
+# 机房音量控制 客户端（C++ / VS2022）v2.5.1
+
+## v2.5.1 修复：同机多实例互相顶掉导致控制台日志刷屏
+
+- **现象**：控制台日志一直刷「新连接 / 同名机器重复注册：X 顶掉了同 IP 的连接 / 机器上线」，机器名和 IP 没变。
+- **根因**：同一台机器有两个客户端实例同时连接，**不需要旧版本**。`Local\` 单实例互斥体按登录会话隔离：本地控制台和远程桌面（或切换用户）各是一个会话，各自登录任务/手动启动都会跑一个客户端；远程桌面断开但未注销时，断开的会话仍保持登录并继续运行客户端，两个实例互相顶掉后各自 2 秒重连，形成死循环。另一个直接证据是教师端「操作系统/用户」列在 `SYSTEM` 与 `Administrator` 之间来回变：`SYSTEM` 那份是旧版 Windows 服务 `AudioClientSvc`（`install_service.bat` / `--install` 安装，以 LocalSystem 运行在 Session 0）——即使 exe 已覆盖成新版，服务注册还在就会开机用 `--service` 拉起新 exe，和 Administrator 托盘版各连一份。
+- **修复**：
+  - 单实例互斥体（`AudioClientAudioOwner` / `AudioClientTrayMutex`）改用 `Global\` 优先，失败回退 `Local\`，并同时检查旧版 `Local\` 实例；`--ensure` 与 `--guard` 两种命名空间都认。
+  - 托盘/控制台模式启动时自动停止并删除遗留服务 `AudioClientSvc` / `AudioControlStudent`，再等待互斥体释放后接管；`--doctor` 的 `[0]` 段发现 Session 0 实例会明确提示。
+  - 已在运行的判断不再弹框（避免无人值守时弹框卡住进程）。
+  - `install_autostart.bat` / `uninstall_autostart.bat` / `stop_client.bat` 自动停止并删除旧服务 `AudioClientSvc`、`AudioControlStudent`，结束残留的 Python `student_service` 进程。
+  - 注册数据新增 `win_session`（Windows 登录会话号），服务端顶掉日志会打印新旧连接各自的 Session 号与版本号；`--doctor` 的 `[0] 版本与运行实例` 也会列出每个实例的 Session。
+
+## v2.5.0：配合服务端默认策略（客户端无需改动）
+
+- 服务端新增「默认静音 / 默认禁用声卡 / 默认禁止调节」，新客户端注册后由服务端自动下发 `sync_settings`、`disable_audio`、`block_adjust`，客户端沿用 v2.4 已有指令即可生效，无需改逻辑；本版本仅同步版本号并重新编译。
+- 客户端升级后，配合 v2.5.0 控制台即可在「系统设置 → 默认策略」中配置新机器上线即静音 / 禁用声卡 / 禁止调节。
+
+## v2.4.6 修复：重启后弹出「创建系统托盘图标失败，程序退出」
+
+- **根因**：管理员登录计划任务比任务栏（explorer）更早启动，`Shell_NotifyIconW(NIM_ADD)` 在任务栏未就绪时返回失败，旧逻辑直接弹框并退出。
+- **修复**：托盘图标添加失败时不再退出，改为每秒重试（日志记录重试次数），并监听 `TaskbarCreated` 消息，explorer 重启后自动重新添加图标；`main.cpp` 移除阻塞式错误弹框。
+
+## v2.4.5 修复：右键菜单刚弹出就消失 / 其他程序窗口被误关
+
+- **根因**：`close_volume_ui=2`（「禁止调节」或「禁用声卡」降级保护）的激进规则只判断"置顶 + 无标题 + 小尺寸"，把 `#32768` 弹出菜单（含托盘右键菜单）和 MFC `Afx:` 小窗口也当成音量浮层关闭，表现为菜单刚弹出就消失；日志会记 `已关闭系统音量弹窗 ... process=... class=#32768`。
+- **修复**：`uiclose.cpp` 增加窗口类黑名单（`#32768`、`tooltips_class32`、`IME`、`Afx:`、`WindowsForms` 等），激进规则必须命中音频/音量关键词（`volume/audio/sound/osd/...`）才关闭。
+- **托盘加固**：托盘窗口从 message-only 改为隐藏顶层窗口（`SetForegroundWindow` 生效）；菜单打开期间暂停 tooltip 刷新并防重入，菜单命令改用 `TPM_RETURNCMD` 直接处理。
 
 ## v2.4.4：Windows 7 兼容性加固 + 32 位自动选择
 

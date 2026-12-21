@@ -13,7 +13,7 @@
     view: "dashboard",
     clients: [],
     stats: { online: 0, muted: 0, locked: 0, normal: 0, avg_volume: 0 },
-    policy: { volume: null, muted: null, locked: null },
+    policy: { volume: null, muted: null, locked: null, device_disabled: null, adjust_blocked: null },
     options: { auto_sync: true, block_keys: true },
     server: {},
     version: "",
@@ -29,6 +29,7 @@
     cards: new Map(),
     rows: new Map(),
     settings: { autoSync: true, blockKeys: true, confirm: true },
+    settingsDirty: false,
   };
 
   const PAGE_META = {
@@ -153,13 +154,23 @@
     render();
   }
 
+  let logsTimer = null;
+  function scheduleLogsRender() {
+    if (state.view !== "logs" || logsTimer) return;
+    logsTimer = setTimeout(() => {
+      logsTimer = null;
+      if (state.view === "logs") renderLogs();
+    }, 180);
+  }
+
   function pushLog(item) {
     state.logs.push(item);
     if (state.logs.length > 600) state.logs.splice(0, state.logs.length - 600);
     if (state.view !== "logs") {
       $("#nav-log-dot").hidden = false;
+      return; // 不在日志页时只记数据，等切过去再渲染，避免每条日志重刷 260 行 DOM
     }
-    renderLogs();
+    scheduleLogsRender();
   }
 
   function connect() {
@@ -401,7 +412,7 @@
     const ipText = client.ip + (client.os ? " · " + client.os : "");
     if (r.ip.textContent !== ipText) r.ip.textContent = ipText;
 
-    if (!state.dragging) {
+    if (!state.dragging && r.range.value !== String(vol)) {
       r.range.value = vol;
       r.range.style.setProperty("--val", vol + "%");
       r.pctLabel.textContent = vol + "%";
@@ -600,9 +611,10 @@
     const r = tr._refs;
     const vol = pct(client.volume);
 
-    r.name.textContent = client.name || client.ip;
-    r.ip.textContent = client.ip;
-    if (!state.dragging) {
+    const nameText = client.name || client.ip;
+    if (r.name.textContent !== nameText) r.name.textContent = nameText;
+    if (r.ip.textContent !== client.ip) r.ip.textContent = client.ip;
+    if (!state.dragging && String(r.range.value) !== String(vol)) {
       r.range.value = vol;
       r.range.style.setProperty("--val", vol + "%");
       r.vp.textContent = vol + "%";
@@ -610,19 +622,20 @@
     const devVolT = client.device_volume || 0;
     const driftT = Math.abs(devVolT - (client.volume || 0));
     r.range.disabled = !!client.device_disabled;
+    let statusHtml;
     if (client.device_disabled) {
-      r.st.innerHTML = client.device_error
+      statusHtml = client.device_error
         ? `<span class="status-chip warn" title="${esc(client.device_error)}">已静音·降级</span>`
         : `<span class="status-chip blocked" title="本机播放设备已被禁用，学生无声音也无法调节音量">声卡已禁用</span>`;
     } else if (client.device_error) {
-      r.st.innerHTML = `<span class="status-chip warn" title="${esc(client.device_error)}">声卡操作失败</span>`;
+      statusHtml = `<span class="status-chip warn" title="${esc(client.device_error)}">声卡操作失败</span>`;
     } else if (driftT > 0.05) {
-      r.st.innerHTML = `<span class="status-chip warn" title="目标 ${vol}%，设备实际 ${pct(
+      statusHtml = `<span class="status-chip warn" title="目标 ${vol}%，设备实际 ${pct(
         devVolT
       )}%：有别的程序在改音量">设备 ${pct(devVolT)}%</span>`;
     } else {
       const fightsT = client.locked ? client.fights || 0 : 0;
-      r.st.innerHTML = `<span class="status-chip ${
+      statusHtml = `<span class="status-chip ${
         client.muted ? "muted" : client.locked ? "locked" : ""
       }" title="${
         client.adjust_blocked
@@ -633,7 +646,12 @@
         (fightsT > 0 ? ` · 干扰${fightsT}` : "")
       }</span>`;
     }
-    r.si.textContent = [client.os, client.user].filter(Boolean).join(" / ") || "—";
+    if (r.st._html !== statusHtml) {
+      r.st.innerHTML = statusHtml;
+      r.st._html = statusHtml;
+    }
+    const siText = [client.os, client.user].filter(Boolean).join(" / ") || "—";
+    if (r.si.textContent !== siText) r.si.textContent = siText;
     r.hb.textContent = timeAgo(client.last_seen || Date.now() / 1000);
 
     r.muteBtn.classList.toggle("on", !!client.muted);
@@ -710,22 +728,40 @@
   /* ------------------------------------------------------------------ */
   /* 总渲染                                                             */
   /* ------------------------------------------------------------------ */
-  let rafPending = false;
-  function render() {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
-      renderStats();
-      renderServer();
-      renderCards();
-      renderTable();
-      syncSettingsForm();
-    });
+  // 50 台以上机器时心跳/日志推送很密，统一节流到约 6fps，且只渲染当前可见视图。
+  let renderTimer = null;
+  function render(immediate) {
+    if (immediate) {
+      if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      renderNow();
+      return;
+    }
+    if (renderTimer) return;
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      renderNow();
+    }, 160);
+  }
+
+  function renderNow() {
+    renderStats();
+    renderServer();
+    if (state.view === "dashboard") renderCards();
+    else if (state.view === "machines") renderTable();
+    syncSettingsForm();
   }
 
   function syncSettingsForm() {
     const p = state.policy || {};
+    const gv = $("#global-volume");
+    if (gv && document.activeElement !== gv && p.volume != null) {
+      const v = pct(p.volume);
+      gv.value = v;
+      gv.style.setProperty("--val", v + "%");
+      $("#global-volume-label").textContent = v + "%";
+    }
+    // 用户正在编辑设置页但还没点保存时，不要用服务端推送把未保存的改动冲掉
+    if (state.settingsDirty) return;
     if (p.volume != null) {
       const v = pct(p.volume);
       const el = $("#set-default-volume");
@@ -734,13 +770,6 @@
         el.style.setProperty("--val", v + "%");
         $("#set-default-volume-label").textContent = v + "%";
       }
-    }
-    const gv = $("#global-volume");
-    if (gv && document.activeElement !== gv && p.volume != null) {
-      const v = pct(p.volume);
-      gv.value = v;
-      gv.style.setProperty("--val", v + "%");
-      $("#global-volume-label").textContent = v + "%";
     }
     const opt = state.options || {};
     const auto = $("#set-auto-sync");
@@ -753,6 +782,13 @@
       bk.checked = opt.block_keys;
       state.settings.blockKeys = opt.block_keys;
     }
+    const syncChk = (id, val) => {
+      const el = $(id);
+      if (el && document.activeElement !== el && typeof val === "boolean") el.checked = val;
+    };
+    syncChk("#set-default-muted", p.muted);
+    syncChk("#set-default-device", p.device_disabled);
+    syncChk("#set-default-adjust", p.adjust_blocked);
   }
 
   /* ------------------------------------------------------------------ */
@@ -874,7 +910,16 @@
     $("#page-title").textContent = PAGE_META[name].title;
     $("#page-sub").textContent = PAGE_META[name].sub;
     if (name === "logs") $("#nav-log-dot").hidden = true;
-    if (name === "logs") renderLogs();
+    if (name === "logs") {
+      if (logsTimer) { clearTimeout(logsTimer); logsTimer = null; }
+      renderLogs();
+    } else if (name === "dashboard") {
+      renderCards();
+    } else if (name === "machines") {
+      renderTable();
+    } else if (name === "settings") {
+      syncSettingsForm();
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
     localStorage.setItem("ac.view", name);
   }
@@ -1048,6 +1093,7 @@
     // 设置
     const dv = $("#set-default-volume");
     dv.addEventListener("input", () => {
+      state.settingsDirty = true;
       dv.style.setProperty("--val", dv.value + "%");
       $("#set-default-volume-label").textContent = dv.value + "%";
     });
@@ -1071,9 +1117,15 @@
     });
     $("#set-block-keys").addEventListener("change", (e) => {
       state.settings.blockKeys = e.target.checked;
+      state.settingsDirty = true;
     });
     $("#set-auto-sync").addEventListener("change", (e) => {
       state.settings.autoSync = e.target.checked;
+      state.settingsDirty = true;
+    });
+    ["#set-default-muted", "#set-default-device", "#set-default-adjust"].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener("change", () => { state.settingsDirty = true; });
     });
 
     $("#btn-save-settings").addEventListener("click", async () => {
@@ -1082,13 +1134,16 @@
       try {
         await api("/api/settings", {
           volume: v,
-          muted: v <= 0.005,
+          muted: $("#set-default-muted").checked,
           locked: true,
+          device_disabled: $("#set-default-device").checked,
+          adjust_blocked: $("#set-default-adjust").checked,
           auto_sync: state.settings.autoSync,
           block_keys: state.settings.blockKeys,
         });
         await api("/api/apply", {});
-        toast("策略已保存并下发", "ok");
+        state.settingsDirty = false;
+        toast("默认策略已保存并下发", "ok");
       } catch (e) {
         toast("保存失败：" + e.message, "error");
       }
@@ -1098,6 +1153,14 @@
       dv.value = 50;
       dv.style.setProperty("--val", "50%");
       $("#set-default-volume-label").textContent = "50%";
+      $("#set-default-muted").checked = false;
+      $("#set-default-device").checked = false;
+      $("#set-default-adjust").checked = false;
+      $("#set-auto-sync").checked = true;
+      $("#set-block-keys").checked = true;
+      state.settings.autoSync = true;
+      state.settings.blockKeys = true;
+      state.settingsDirty = true;
       localStorage.removeItem("ac.defaultVolume");
       toast("已恢复默认值，点击保存后生效", "ok");
     });
@@ -1188,7 +1251,7 @@
 
     bind();
     switchView(PAGE_QS.get("view") || localStorage.getItem("ac.view") || "dashboard");
-    render();
+    render(true);
 
     // ?static=1：只拉取一次状态，不建立 SSE（用于截图 / 静态预览）
     if (PAGE_QS.has("static")) {

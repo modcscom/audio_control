@@ -39,7 +39,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, "web")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 LOG_FILE = os.path.join(BASE_DIR, "console.log")
-VERSION = "2.4.4"
+VERSION = "2.5.1"
 
 SESSION_COOKIE = "ac_session"
 SESSION_TTL = 12 * 3600          # 12 小时
@@ -209,6 +209,7 @@ class ClientSession:
         self.user: str = ""
         self.version: str = ""
         self.session: str = ""
+        self.win_session: int = -1
         self.volume: float = 0.0
         self.muted: bool = False
         self.locked: bool = False
@@ -237,6 +238,7 @@ class ClientSession:
             "user": self.user,
             "version": self.version,
             "session": self.session,
+            "win_session": self.win_session,
             "volume": round(self.volume, 4),
             "muted": self.muted,
             "locked": self.locked,
@@ -265,14 +267,22 @@ class Hub:
         self.subscribers: List[asyncio.Queue] = []
         self.logs: deque = deque(maxlen=600)
         self.recent: deque = deque(maxlen=40)
-        self.policy: Dict[str, Any] = {"volume": None, "muted": None, "locked": None}
+        self.policy: Dict[str, Any] = {
+            "volume": None, "muted": None, "locked": None,
+            "device_disabled": None, "adjust_blocked": None,
+        }
         self.options: Dict[str, Any] = {"auto_sync": True, "block_keys": True}
         self.auth = Auth()
         self.started_at = time.time()
         self.client_port = 8888
         self.web_port = 8080
         self.host = "0.0.0.0"
+        self.local_ip = "127.0.0.1"
         self._notify_handle: Optional[asyncio.TimerHandle] = None
+        self._notify_dirty: bool = False
+        self._notify_delay: float = 0.15
+        # 同名重复注册告警限流：同一 client_id 每 5 秒最多记一条，避免多实例互顶时刷屏
+        self._dup_log_at: Dict[str, float] = {}
         self._load_settings()
 
     # ---- 设置持久化 ----
@@ -281,7 +291,7 @@ class Hub:
             with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             policy = data.get("policy", {})
-            for k in ("volume", "muted", "locked"):
+            for k in ("volume", "muted", "locked", "device_disabled", "adjust_blocked"):
                 if k in policy:
                     self.policy[k] = policy[k]
             options = data.get("options", {})
@@ -329,7 +339,7 @@ class Hub:
 
     # ---- SSE ----
     def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=64)
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
         self.subscribers.append(q)
         return q
 
@@ -338,14 +348,17 @@ class Hub:
             self.subscribers.remove(q)
 
     def broadcast(self, payload: Dict[str, Any]) -> None:
-        dead = []
-        for q in self.subscribers:
+        # 浏览器/网络慢导致队列满时，丢最旧的一条再放新消息，而不是把订阅者
+        # 悄悄摘掉——旧逻辑摘掉后 SSE 连接还开着但再也不推数据，页面看着像"卡死"。
+        for q in list(self.subscribers):
             try:
                 q.put_nowait(payload)
             except asyncio.QueueFull:
-                dead.append(q)
-        for q in dead:
-            self.unsubscribe(q)
+                try:
+                    q.get_nowait()
+                    q.put_nowait(payload)
+                except Exception:
+                    pass
 
     # ---- 状态快照 ----
     def snapshot(self) -> Dict[str, Any]:
@@ -362,7 +375,7 @@ class Hub:
                 "client_port": self.client_port,
                 "web_port": self.web_port,
                 "host": self.host,
-                "address": _local_ip(),
+                "address": self.local_ip,
             },
             "stats": {
                 "online": len(clients),
@@ -380,13 +393,36 @@ class Hub:
             "recent": list(self.recent),
         }
 
-    def notify_state(self, delay: float = 0.12) -> None:
-        loop = asyncio.get_event_loop()
-        if self._notify_handle:
-            self._notify_handle.cancel()
-        self._notify_handle = loop.call_later(
-            delay, lambda: self.broadcast({"type": "state", "data": self.snapshot()})
-        )
+    def notify_state(self, delay: float = 0.15) -> None:
+        """节流广播状态快照。
+
+        旧实现每次调用都会 cancel 掉上一个定时器再重排；50 台客户端每 3 秒
+        心跳一次（平均 60ms 一条），定时器永远等不到 0.3 秒，状态推送被饿死。
+        现在已有定时器时只标记 dirty，到点统一发一次；更短的延迟（如指令下发）
+        会提前触发，发完后若期间又有变化再补发一次。
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        if self._notify_handle is None:
+            self._notify_delay = delay
+            self._notify_dirty = False
+            self._notify_handle = loop.call_later(delay, self._fire_notify)
+        else:
+            self._notify_dirty = True
+            if delay < self._notify_delay:
+                self._notify_handle.cancel()
+                self._notify_delay = delay
+                self._notify_handle = loop.call_later(delay, self._fire_notify)
+
+    def _fire_notify(self) -> None:
+        self._notify_handle = None
+        self.broadcast({"type": "state", "data": self.snapshot()})
+        if self._notify_dirty:
+            self._notify_dirty = False
+            self._notify_handle = asyncio.get_running_loop().call_later(
+                max(self._notify_delay, 0.4), self._fire_notify)
 
     # ---- 下发指令 ----
     async def send(self, client: ClientSession, msg_type: str, data: Optional[dict] = None) -> bool:
@@ -399,6 +435,74 @@ class Hub:
         except Exception as exc:
             self.add_log("warn", f"下发 {msg_type} 到 {client.name or client.ip} 失败: {exc}")
             return False
+
+    def has_defaults(self) -> bool:
+        return any(self.policy.get(k) is not None
+                   for k in ("volume", "muted", "locked", "device_disabled", "adjust_blocked"))
+
+    async def apply_policy(self, client: ClientSession, force: bool = False) -> bool:
+        """把服务器默认策略下发给单个客户端（新机器上线 / 手动"保存并下发"）。
+
+        默认策略包含：音量 / 静音 / 锁定 / 禁用声卡 / 禁止调节。
+        """
+        if not force and not self.options.get("auto_sync", True):
+            return False
+        p = self.policy
+        ok_all = True
+        sent = False
+
+        if any(p.get(k) is not None for k in ("volume", "muted", "locked")):
+            data: Dict[str, Any] = {}
+            if p.get("volume") is not None:
+                data["volume"] = p["volume"]
+            if p.get("muted") is not None:
+                data["muted"] = p["muted"]
+            if p.get("locked") is not None:
+                data["locked"] = p["locked"]
+            data["block_keys"] = bool(self.options.get("block_keys", True))
+            ok = await self.send(client, "sync_settings", data)
+            ok_all = ok_all and ok
+            sent = True
+            if ok:
+                if p.get("volume") is not None:
+                    client.volume = clamp01(p["volume"])
+                if p.get("muted") is not None:
+                    client.muted = bool(p["muted"])
+                if p.get("locked") is not None:
+                    client.locked = bool(p["locked"])
+
+        if p.get("adjust_blocked") is not None:
+            sent = True
+            if p.get("adjust_blocked") is True:
+                if not client.adjust_blocked:
+                    ok = await self.send(client, "block_adjust")
+                    ok_all = ok_all and ok
+                    if ok:
+                        client.adjust_blocked = True
+                        client.locked = True
+            elif client.adjust_blocked:
+                ok = await self.send(client, "unblock_adjust")
+                ok_all = ok_all and ok
+                if ok:
+                    client.adjust_blocked = False
+
+        if p.get("device_disabled") is not None:
+            sent = True
+            if p.get("device_disabled") is True:
+                if not client.device_disabled:
+                    ok = await self.send(client, "disable_audio")
+                    ok_all = ok_all and ok
+                    if ok:
+                        client.device_disabled = True
+                        client.device_error = ""
+            elif client.device_disabled:
+                ok = await self.send(client, "enable_audio")
+                ok_all = ok_all and ok
+                if ok:
+                    client.device_disabled = False
+                    client.device_error = ""
+
+        return sent and ok_all
 
     async def command(self, action: str, ids: List[str], volume: Optional[float] = None) -> Dict[str, Any]:
         targets = [c for c in self.clients.values() if not ids or c.client_id in ids or c.ip in ids]
@@ -441,15 +545,7 @@ class Hub:
                 ok = await self.send(c, "unblock_adjust")
                 c.adjust_blocked = False
             elif action == "sync":
-                data: Dict[str, Any] = {}
-                if self.policy.get("volume") is not None:
-                    data["volume"] = self.policy["volume"]
-                if self.policy.get("muted") is not None:
-                    data["muted"] = self.policy["muted"]
-                if self.policy.get("locked") is not None:
-                    data["locked"] = self.policy["locked"]
-                data["block_keys"] = bool(self.options.get("block_keys", True))
-                ok = await self.send(c, "sync_settings", data)
+                ok = await self.apply_policy(c, force=True)
             else:
                 ok = False
             return ok
@@ -471,6 +567,15 @@ class Hub:
             self.policy["locked"] = True
         elif action == "unlock":
             self.policy["locked"] = False
+        elif action == "disable_audio":
+            self.policy["device_disabled"] = True
+        elif action == "enable_audio":
+            self.policy["device_disabled"] = False
+        elif action == "block_adjust":
+            self.policy["adjust_blocked"] = True
+            self.policy["locked"] = True
+        elif action == "unblock_adjust":
+            self.policy["adjust_blocked"] = False
         self.save_settings()
 
         label = {
@@ -530,6 +635,10 @@ async def handle_client(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.
                 session.user = str(data.get("user") or "")
                 session.version = str(data.get("version") or "")
                 session.session = str(data.get("session") or "")
+                try:
+                    session.win_session = int(data.get("win_session", -1))
+                except (TypeError, ValueError):
+                    session.win_session = -1
                 if "volume" in data:
                     session.volume = clamp01(data.get("volume"))
                 if "muted" in data:
@@ -545,10 +654,29 @@ async def handle_client(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.
                 # 同名机器重连：顶掉旧连接
                 old = hub.clients.get(session.client_id)
                 if old and old is not session:
-                    hub.add_log("warn",
-                                f"同名机器重复注册：{session.client_id}（{ip}）顶掉了 {old.ip} 的连接。"
-                                f"如果两台机器计算机名相同，或同一台机器跑了两个客户端"
-                                f"（例如旧版 Python 客户端没卸载），教师端就会看到音量在两组值之间来回跳")
+                    same_ip = (old.ip == ip)
+                    now = time.time()
+                    if now - hub._dup_log_at.get(session.client_id, 0.0) >= 5.0:
+                        hub._dup_log_at[session.client_id] = now
+
+                        def _sess_desc(s: ClientSession) -> str:
+                            ss = f"Session {s.win_session}" if s.win_session >= 0 else "Session ?"
+                            return f"{ss}，v{s.version or '?'}，{s.user or '?'}"
+
+                        if same_ip:
+                            hub.add_log("warn",
+                                        f"同一台机器（{ip}）有多个客户端在同时连接：{session.client_id} "
+                                        f"新连接（{_sess_desc(session)}）顶掉了旧连接（{_sess_desc(old)}）。"
+                                        f"不需要旧版本也会出现：最常见是同一台机器有多个登录会话"
+                                        f"（本地控制台 + 远程桌面/切换用户），每个会话各跑一个客户端；"
+                                        f"如果两个 Session 号相同，则可能是旧版 Windows 服务"
+                                        f"（AudioClientSvc / AudioControlStudent）或手工启动的实例。"
+                                        f"在该机以管理员运行 diagnose.bat 可列出所有实例与服务")
+                        else:
+                            hub.add_log("warn",
+                                        f"两台机器使用了相同的计算机名：{session.client_id}（{ip}，{_sess_desc(session)}）"
+                                        f"顶掉了 {old.ip}（{_sess_desc(old)}）的连接。请把其中一台改名，"
+                                        f"否则教师端会看到音量在两组值之间来回跳")
                     try:
                         old.writer.close()
                     except Exception:
@@ -559,20 +687,19 @@ async def handle_client(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.
                 await hub.send(session, "register_ack", {"status": "ok", "message": "注册成功"})
                 hub.add_log("info", f"机器上线: {session.name} ({ip}) {session.os}")
 
-                # 新客户端自动套用当前策略
-                if hub.options.get("auto_sync", True) and any(
-                        hub.policy.get(k) is not None for k in ("volume", "muted", "locked")):
-                    await hub.command("sync", [session.client_id])
+                # 新客户端自动套用当前默认策略（音量/静音/锁定/禁用声卡/禁止调节）
+                if hub.has_defaults():
+                    await hub.apply_policy(session)
                 hub.notify_state(0.05)
 
             elif msg_type == "heartbeat":
                 _apply_reported(hub, session, data)
                 await hub.send(session, "heartbeat_ack", {})
-                hub.notify_state(0.3)
+                hub.notify_state(0.8)
 
             elif msg_type == "volume_status":
                 _apply_reported(hub, session, data)
-                hub.notify_state(0.15)
+                hub.notify_state(0.2)
 
     except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
         pass
@@ -930,10 +1057,9 @@ async def handle_http(hub: Hub, reader: asyncio.StreamReader, writer: asyncio.St
                 return
             if "volume" in req and req["volume"] is not None:
                 hub.policy["volume"] = clamp01(req["volume"])
-            if "muted" in req and req["muted"] is not None:
-                hub.policy["muted"] = bool(req["muted"])
-            if "locked" in req and req["locked"] is not None:
-                hub.policy["locked"] = bool(req["locked"])
+            for k in ("muted", "locked", "device_disabled", "adjust_blocked"):
+                if k in req and req[k] is not None:
+                    hub.policy[k] = bool(req[k])
             for k in ("auto_sync", "block_keys"):
                 if k in req:
                     hub.options[k] = bool(req[k])
@@ -984,6 +1110,7 @@ async def amain(host: str, client_port: int, web_port: int) -> None:
         ip = socket.gethostbyname(socket.gethostname())
     except OSError:
         ip = "127.0.0.1"
+    hub.local_ip = ip
     hub.add_log("info", f"客户端服务已启动: {host}:{hub.client_port}")
     hub.add_log("info", f"管理控制台已启动: http://{ip}:{hub.web_port}")
 

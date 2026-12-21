@@ -21,7 +21,7 @@
 namespace ac {
 
 namespace {
-    const char* kVersion = "2.4.4";
+    const char* kVersion = "2.5.1";
 
     std::string WideToUtf8(const std::wstring& w) {
         if (w.empty()) return "";
@@ -204,12 +204,13 @@ bool App::Start(const AppConfig& cfg, bool interactive, bool guard) {
     keys_.SetBlocked((blockKeys_.load() || adjustBlocked_.load()) && lock_.IsLocked());
 
     // close_volume_ui：锁定时自动关掉系统音量弹窗，必须在 Start() 之前设好
-    lock_.SetCloseVolumeUi(adjustBlocked_.load() ? 2 : cfg_.closeVolumeUi);
-    if (cfg_.closeVolumeUi == 0) {
+    const int uiMode = adjustBlocked_.load() ? 2 : cfg_.closeVolumeUi;
+    lock_.SetCloseVolumeUi(uiMode);
+    if (uiMode == 0) {
         LogInfo("close_volume_ui=0：只抢写音量，不关闭系统音量弹窗");
-    } else if (cfg_.closeVolumeUi >= 2) {
+    } else if (uiMode >= 2) {
         LogInfo("已启用 close_volume_ui=2（激进模式）：锁定期间除已知音量面板外，"
-                "置顶且无标题的小浮层也会被关掉");
+                "置顶且无标题的音频小浮层也会被关掉");
     } else {
         LogInfo("已启用 close_volume_ui：锁定期间系统音量弹窗会被自动关闭");
     }
@@ -311,6 +312,14 @@ tj::Value App::BuildRegisterData() {
     d.Set("ip", tj::Value(LocalIp()));
     d.Set("version", tj::Value(kVersion));
     d.Set("session", tj::Value(interactive_ ? "interactive" : "service"));
+    // Windows 登录会话号：同机多会话（本地控制台 + 远程桌面/切换用户）时，
+    // 教师端日志能直接看出两个连接分别来自哪个 Session
+    {
+        DWORD sid = 0;
+        if (::ProcessIdToSessionId(::GetCurrentProcessId(), &sid)) {
+            d.Set("win_session", tj::Value(static_cast<int>(sid)));
+        }
+    }
     d.Set("volume", tj::Value(static_cast<double>(s.volume)));
     d.Set("muted", tj::Value(s.muted));
     d.Set("locked", tj::Value(s.locked));

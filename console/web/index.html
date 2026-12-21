@@ -311,8 +311,32 @@
 
             <div class="field row">
               <div>
+                <label>连接后默认静音</label>
+                <p class="field-hint">新机器上线即静音并锁定音量键</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-default-muted"><i></i></label>
+            </div>
+
+            <div class="field row">
+              <div>
+                <label>连接后默认禁用声卡</label>
+                <p class="field-hint">新机器上线即禁用本机播放设备（完全无声）</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-default-device"><i></i></label>
+            </div>
+
+            <div class="field row">
+              <div>
+                <label>连接后默认禁止调节</label>
+                <p class="field-hint">新机器上线即强制锁定、拦截音量键并关闭音量弹窗</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="set-default-adjust"><i></i></label>
+            </div>
+
+            <div class="field row">
+              <div>
                 <label>新机器上线自动同步</label>
-                <p class="field-hint">下发当前的音量 / 静音 / 锁定状态</p>
+                <p class="field-hint">按以上默认策略初始化新上线 / 重连的客户端</p>
               </div>
               <label class="switch"><input type="checkbox" id="set-auto-sync" checked><i></i></label>
             </div>

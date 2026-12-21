@@ -88,6 +88,40 @@ namespace {
         L"AudioEndpointHost32.exe",
     };
 
+    // 永远不能当成音量浮层关闭的窗口类（菜单、提示、输入法、桌面等）。
+    // v2.4.4 的激进规则只看"置顶 + 无标题 + 小尺寸"，会把托盘右键菜单
+    // （#32768）、MFC 小窗口（Afx:...）等一起关掉，表现为"菜单刚弹出就消失"。
+    const wchar_t* kClassDeny[] = {
+        L"#32768",                    // 弹出菜单（右键菜单/托盘菜单）
+        L"#32769",                    // 桌面窗口
+        L"tooltips_class32",          // 工具提示
+        L"SysShadow",                 // 菜单/窗口阴影
+        L"ComboLBox",                 // 下拉列表
+        L"#43",                       // 拖拽提示
+        L"IME",                       // 输入法候选窗
+        L"MSCTFIME UI",
+        L"GDI+ Hook Window Class",
+        L"Afx:",                      // MFC 窗口
+        L"WindowsForms",              // WinForms 窗口
+        L"Chrome_WidgetWin",          // Chromium/Electron 窗口
+        L"Mozilla",
+        L"SunAwt",
+        L"ConsoleWindowClass",
+        L"Shell_TrayWnd",
+        L"Shell_SecondaryTrayWnd",
+        L"Progman",
+        L"WorkerW",
+    };
+
+    // 激进模式兜底时，只有进程名/类名确实像音量界面的才关，避免误伤普通小窗口。
+    const wchar_t* kAudioProcHints[] = {
+        L"sndvol", L"volume", L"audio", L"sound", L"realtek", L"nahimic",
+        L"waves", L"dolby", L"dts", L"sonic", L"cirrus", L"conexant", L"viaudio",
+    };
+    const wchar_t* kAudioClassHints[] = {
+        L"volume", L"audio", L"sound", L"osd", L"flyout", L"toast",
+    };
+
     std::wstring Lower(const std::wstring& s) {
         std::wstring out = s;
         for (auto& c : out) c = static_cast<wchar_t>(::towlower(c));
@@ -186,6 +220,27 @@ namespace {
         return false;
     }
 
+    bool ClassDenied(const std::wstring& cls) {
+        if (cls.empty()) return false;
+        const std::wstring low = Lower(cls);
+        for (const wchar_t* d : kClassDeny) {
+            if (low.find(Lower(d)) != std::wstring::npos) return true;
+        }
+        return false;
+    }
+
+    bool LooksLikeAudioUi(const std::wstring& proc, const std::wstring& cls) {
+        const std::wstring p = Lower(proc);
+        for (const wchar_t* h : kAudioProcHints) {
+            if (p.find(h) != std::wstring::npos) return true;
+        }
+        const std::wstring c = Lower(cls);
+        for (const wchar_t* h : kAudioClassHints) {
+            if (c.find(h) != std::wstring::npos) return true;
+        }
+        return false;
+    }
+
     // 判定是不是"音量界面"
     //   w/h 只用于激进模式的形状判断，**绝不能**用尺寸上限把候选整体过滤掉：
     //   Win10 的音量浮层挂在 ShellExperienceHost 的 XAML 宿主里，那个宿主窗口
@@ -196,6 +251,7 @@ namespace {
                     const std::wstring& title, int w, int h,
                     bool topmost, UiCloseMode mode) {
         if (mode == UiCloseMode::Off) return false;
+        if (ClassDenied(cls)) return false;
 
         // 规则 1：音量应用本体。Win10 实测面板就是一个 #32770 对话框，
         //         只能靠进程名认，不能看类名。（音量合成器也一起关掉，
@@ -216,14 +272,15 @@ namespace {
             }
         }
 
-        // 规则 3（激进）：置顶 + 无任何标题 + 竖条尺寸的浮层。
-        // 有些 OEM 机器/OEM 音效面板的音量条是自家程序画的，进程名和类名
-        // 都对不上，只能靠外观特征认。这里把外壳进程排除掉，避免误伤。
+        // 规则 3（激进）：置顶 + 无任何标题 + 小浮层，且进程名/类名确实
+        // 像音频界面（音量/OEM 音效面板）。仅凭外观会误伤托盘菜单、
+        // MFC 小窗口、输入法候选等，所以必须再过一道音频关键词校验。
         if (mode == UiCloseMode::Aggressive && topmost && title.empty()) {
             if (w <= kAggrMaxW && h <= kAggrMaxH && w >= kMinSide && h >= kMinSide) {
                 for (const wchar_t* deny : kAggrProcDeny) {
                     if (Lower(proc) == Lower(deny)) return false;
                 }
+                if (!LooksLikeAudioUi(proc, cls)) return false;
                 return true;
             }
         }

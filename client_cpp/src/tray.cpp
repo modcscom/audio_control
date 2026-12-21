@@ -13,6 +13,7 @@ Tray* Tray::self_ = nullptr;
 namespace {
     const UINT WM_TRAY_CALLBACK = WM_APP + 1;
     const UINT WM_TRAY_REFRESH  = WM_APP + 2;
+    const UINT_PTR kTimerAddIcon = 1;
     const UINT ID_STATUS = 1001;
     const UINT ID_RECONNECT = 1002;
     const UINT ID_LOGS = 1003;
@@ -114,8 +115,11 @@ bool Tray::Create(HINSTANCE hinst, Callback onExit, Callback onReconnect,
         return false;
     }
 
-    hwnd_ = ::CreateWindowExW(0, cls, L"AudioClientTray", 0, 0, 0, 0, 0,
-                              HWND_MESSAGE, nullptr, hinst_, nullptr);
+    // 用隐藏的顶层窗口，而不是 message-only 窗口（HWND_MESSAGE）。
+    // message-only 窗口不是真正的前台候选，SetForegroundWindow() 会失败，
+    // 菜单可能一弹出就失去激活/被系统收起；隐藏顶层窗口是托盘程序的标准做法。
+    hwnd_ = ::CreateWindowExW(0, cls, L"AudioClientTray", WS_OVERLAPPED,
+                              0, 0, 0, 0, nullptr, nullptr, hinst_, nullptr);
     if (!hwnd_) {
         LogError("创建托盘窗口失败: %lu", ::GetLastError());
         return false;
@@ -132,13 +136,17 @@ bool Tray::Create(HINSTANCE hinst, Callback onExit, Callback onReconnect,
     if (!nid_.hIcon) nid_.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
     wcsncpy_s(nid_.szTip, tooltip_.c_str(), _TRUNCATE);
 
-    if (!::Shell_NotifyIconW(NIM_ADD, &nid_)) {
-        LogError("添加托盘图标失败: %lu", ::GetLastError());
-        return false;
+    // 登录计划任务可能比任务栏（explorer）更早启动，此时 Shell_NotifyIcon(NIM_ADD)
+    // 会直接失败。这里不当作致命错误，而是定时重试，并监听 TaskbarCreated
+    // （explorer 重启/任务栏重建时也要重新添加图标）。
+    msgTaskbarCreated_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+
+    if (!AddIcon()) {
+        DWORD err = ::GetLastError();
+        addAttempts_ = 1;
+        LogWarn("添加托盘图标失败（任务栏可能尚未就绪），将自动重试: %lu", err);
+        ScheduleAddIcon();
     }
-    nid_.uVersion = NOTIFYICON_VERSION_4;
-    ::Shell_NotifyIconW(NIM_SETVERSION, &nid_);
-    added_ = true;
 
     menu_ = ::CreatePopupMenu();
     ::AppendMenuW(menu_, MF_STRING, ID_STATUS, L"查看运行状态");
@@ -150,7 +158,27 @@ bool Tray::Create(HINSTANCE hinst, Callback onExit, Callback onReconnect,
     return true;
 }
 
+bool Tray::AddIcon() {
+    if (added_ || !hwnd_) return added_;
+    wcsncpy_s(nid_.szTip, tooltip_.c_str(), _TRUNCATE);
+    nid_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    if (!::Shell_NotifyIconW(NIM_ADD, &nid_)) return false;
+    nid_.uVersion = NOTIFYICON_VERSION_4;
+    ::Shell_NotifyIconW(NIM_SETVERSION, &nid_);
+    added_ = true;
+    ::KillTimer(hwnd_, kTimerAddIcon);
+    if (addAttempts_ > 0) {
+        LogInfo("托盘图标已添加（重试 %d 次后成功）", addAttempts_);
+    }
+    return true;
+}
+
+void Tray::ScheduleAddIcon() {
+    if (hwnd_) ::SetTimer(hwnd_, kTimerAddIcon, 1000, nullptr);
+}
+
 void Tray::Destroy() {
+    if (hwnd_) ::KillTimer(hwnd_, kTimerAddIcon);
     if (added_) {
         ::Shell_NotifyIconW(NIM_DELETE, &nid_);
         added_ = false;
@@ -160,12 +188,23 @@ void Tray::Destroy() {
     if (self_ == this) self_ = nullptr;
 }
 
-void Tray::SetTooltip(const std::wstring& text) {
-    tooltip_ = text;
+void Tray::ApplyTooltip() {
     if (!added_) return;
     wcsncpy_s(nid_.szTip, tooltip_.c_str(), _TRUNCATE);
     nid_.uFlags = NIF_TIP | NIF_SHOWTIP;
     ::Shell_NotifyIconW(NIM_MODIFY, &nid_);
+}
+
+void Tray::SetTooltip(const std::wstring& text) {
+    // 文本没变就不必 NIM_MODIFY；菜单打开期间也不改图标，
+    // 避免图标刷新把正在显示的菜单顶掉。
+    if (text == tooltip_) return;
+    tooltip_ = text;
+    if (menuOpen_) {
+        pendingRefresh_ = true;
+        return;
+    }
+    ApplyTooltip();
 }
 
 void Tray::UpdateStatus() {
@@ -244,7 +283,13 @@ bool Tray::AskPassword() {
 }
 
 void Tray::ShowMenu() {
-    if (!menu_ || !hwnd_) return;
+    if (!menu_ || !hwnd_ || menuOpen_) return;
+    // NOTIFYICON_VERSION_4 下右键会先后送 WM_RBUTTONUP / WM_CONTEXTMENU，
+    // 两条都触发时只认第一条，避免菜单刚弹出就被第二次调用关掉。
+    const ULONGLONG now = ::GetTickCount64();
+    if (now - lastMenuTick_ < 300) return;
+    lastMenuTick_ = now;
+
     if (infoProvider_) {
         std::wstring s = infoProvider_();
         std::wstring item = L"状态：" + s;
@@ -254,13 +299,72 @@ void Tray::ShowMenu() {
     ::SetForegroundWindow(hwnd_);
     POINT pt;
     ::GetCursorPos(&pt);
-    ::TrackPopupMenu(menu_, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_LEFTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+    menuOpen_ = true;
+    // TPM_RETURNCMD：直接拿到选中项，不依赖 WM_COMMAND 回传，
+    // 菜单模态循环里也不会再重入 ShowMenu。
+    const UINT cmd = static_cast<UINT>(::TrackPopupMenu(
+        menu_, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_LEFTBUTTON,
+        pt.x, pt.y, 0, hwnd_, nullptr));
     ::PostMessageW(hwnd_, WM_NULL, 0, 0);
+    menuOpen_ = false;
+    if (pendingRefresh_) {
+        pendingRefresh_ = false;
+        ApplyTooltip();
+    }
+    if (cmd) HandleCommand(cmd);
+}
+
+void Tray::HandleCommand(UINT id) {
+    switch (id) {
+    case ID_STATUS:
+        if (infoProvider_) Balloon(L"Audio Endpoint Host", infoProvider_(), NIIF_INFO);
+        break;
+    case ID_RECONNECT:
+        if (onReconnect_) onReconnect_();
+        break;
+    case ID_LOGS:
+        if (onOpenLogs_) {
+            onOpenLogs_();
+        } else {
+            ::ShellExecuteW(nullptr, L"open", (ExeDirForLog() + L"\\logs").c_str(),
+                            nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        break;
+    case ID_EXIT:
+        if (exitPassword_.empty()) {
+            Balloon(L"已禁止退出", L"本客户端已禁用退出，只能由教师端解除锁定。", NIIF_WARNING);
+        } else if (onExit_) {
+            onExit_();
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 LRESULT CALLBACK Tray::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Tray* self = self_;
+    if (self && self->msgTaskbarCreated_ && msg == self->msgTaskbarCreated_) {
+        // explorer 重启或任务栏重建：旧图标已消失，重新添加。
+        LogInfo("检测到任务栏已创建/重建，重新添加托盘图标");
+        self->added_ = false;
+        self->addAttempts_ = 0;
+        if (!self->AddIcon()) self->ScheduleAddIcon();
+        return 0;
+    }
     switch (msg) {
+    case WM_TIMER:
+        if (self && wp == kTimerAddIcon) {
+            if (self->AddIcon()) return 0;
+            self->addAttempts_++;
+            if (self->addAttempts_ <= 5 || self->addAttempts_ % 30 == 0) {
+                LogWarn("添加托盘图标仍失败（第 %d 次重试），任务栏可能尚未就绪",
+                        self->addAttempts_);
+            }
+            return 0;
+        }
+        break;
+
     case WM_TRAY_CALLBACK:
         if (!self) break;
         switch (LOWORD(lp)) {
@@ -280,35 +384,17 @@ LRESULT CALLBACK Tray::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_COMMAND:
         if (!self) break;
-        switch (LOWORD(wp)) {
-        case ID_STATUS:
-            if (self->infoProvider_) self->Balloon(L"Audio Endpoint Host", self->infoProvider_(), NIIF_INFO);
-            break;
-        case ID_RECONNECT:
-            if (self->onReconnect_) self->onReconnect_();
-            break;
-        case ID_LOGS:
-            if (self->onOpenLogs_) {
-                self->onOpenLogs_();
-            } else {
-                ::ShellExecuteW(nullptr, L"open", (ExeDirForLog() + L"\\logs").c_str(),
-                                nullptr, nullptr, SW_SHOWNORMAL);
-            }
-            break;
-        case ID_EXIT:
-            if (self->exitPassword_.empty()) {
-                self->Balloon(L"已禁止退出", L"本客户端已禁用退出，只能由教师端解除锁定。", NIIF_WARNING);
-            } else if (self->onExit_) {
-                self->onExit_();
-            }
-            break;
-        default:
-            break;
-        }
+        self->HandleCommand(LOWORD(wp));
         return 0;
 
     case WM_TRAY_REFRESH:
-        if (self && self->infoProvider_) self->SetTooltip(self->infoProvider_());
+        if (self) {
+            if (self->menuOpen_) {
+                self->pendingRefresh_ = true;
+            } else if (self->infoProvider_) {
+                self->SetTooltip(self->infoProvider_());
+            }
+        }
         return 0;
 
     case WM_QUERYENDSESSION:

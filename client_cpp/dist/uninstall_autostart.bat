@@ -17,6 +17,13 @@ echo ============================================
 echo  Audio Endpoint Host - uninstall (stop everything)
 echo ============================================
 
+echo [0/6] Stopping legacy services (if any) ...
+sc stop AudioClientSvc >nul 2>&1
+sc delete AudioClientSvc >nul 2>&1
+sc stop AudioControlStudent >nul 2>&1
+sc delete AudioControlStudent >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'student_service' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
 echo [1/6] Restoring disabled sound devices (if any) ...
 if exist "%EXE%" (
     "%EXE%" --restore-audio

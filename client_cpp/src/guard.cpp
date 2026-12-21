@@ -20,7 +20,8 @@ namespace ac {
 namespace {
     const wchar_t* kGuardMutex = L"Local\\AudioClientGuardMutex";
     const wchar_t* kGuardStop  = L"Local\\AudioClientGuardStop";
-    const wchar_t* kTrayMutex  = L"Local\\AudioClientTrayMutex";
+    const wchar_t* kTrayMutexG = L"Global\\AudioClientTrayMutex";
+    const wchar_t* kTrayMutexL = L"Local\\AudioClientTrayMutex";
 
     std::wstring SelfPath() {
         wchar_t path[MAX_PATH] = { 0 };
@@ -30,10 +31,16 @@ namespace {
     }
 
     bool TrayAlive() {
-        HANDLE h = ::OpenMutexW(SYNCHRONIZE, FALSE, kTrayMutex);
-        if (!h) return false;
-        ::CloseHandle(h);
-        return true;
+        // 新版托盘用 Global\，旧版用 Local\：两种都要认，否则守护进程会误判并重复拉起
+        for (const wchar_t* n : { kTrayMutexG, kTrayMutexL }) {
+            HANDLE h = ::OpenMutexW(SYNCHRONIZE, FALSE, n);
+            if (h) {
+                ::CloseHandle(h);
+                return true;
+            }
+            if (::GetLastError() == ERROR_ACCESS_DENIED) return true;
+        }
+        return false;
     }
 
     void RelaunchClient() {

@@ -34,6 +34,15 @@ echo  Audio Endpoint Host - install
 echo ============================================
 
 echo [0/4] Removing previous installation ...
+rem Legacy Windows services run in Session 0: the Local\ mutex cannot see them,
+rem so they keep connecting with the same computer name and fight the tray
+rem client forever (the console log spams "duplicate registration"). Stop and
+rem delete them before installing the logon task.
+sc stop AudioClientSvc >nul 2>&1
+sc delete AudioClientSvc >nul 2>&1
+sc stop AudioControlStudent >nul 2>&1
+sc delete AudioControlStudent >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'student_service' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioClientTray /f >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v AudioEndpointHost /f >nul 2>&1
 schtasks /delete /tn "AudioClientGuard" /f >nul 2>&1
